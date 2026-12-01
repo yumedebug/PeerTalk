@@ -3,14 +3,12 @@ package signaling
 import (
 	"sort"
 	"sync"
-
-	"github.com/pion/webrtc/v4"
 )
 
 // Room は 1 つの会議室を表します。
-// WebRTC は Pion による SFU (Selective Forwarding Unit) 構成で、
-// 各参加者はサーバーと 1 本の PeerConnection を張り、
-// サーバーが受信した RTP を他の参加者へ転送します。
+//
+// クライアント同士が直接 PeerConnection を張る P2P メッシュ構成なので、
+// サーバーは在室者の名簿とシグナリング (offer / answer / ICE) の中継だけを行います。
 type Room struct {
 	ID  string
 	hub *Hub
@@ -27,34 +25,22 @@ func newRoom(id string, hub *Hub) *Room {
 	}
 }
 
-// add は参加者を追加し、既存参加者が配信中のトラックを購読予約します。
+// add は参加者を追加します。定員超過の場合は ErrRoomFull を返します。
 // 呼び出し側 (Hub) が hub.mu を保持している前提です。
 func (r *Room) add(p *Peer) error {
 	r.mu.Lock()
+	defer r.mu.Unlock()
+
 	if len(r.peers) >= r.hub.cfg.MaxPeersPerRoom {
-		r.mu.Unlock()
 		return ErrRoomFull
 	}
-
 	p.setRoom(r)
 	r.peers[p.ID] = p
-	r.mu.Unlock()
-
-	// 後から入室した参加者にも既存の映像・音声が届くようにする。
-	// 初回 offer/answer 前は Peer 側で pendingSubs に積まれ、完了後に AddTrack される。
-	for _, q := range r.snapshot() {
-		if q.ID == p.ID {
-			continue
-		}
-		for _, pub := range q.publicationsSnapshot() {
-			p.addSubscription(pub)
-		}
-	}
 	return nil
 }
 
 // remove は参加者を削除し、会議室が空になったかどうかを返します。
-// PeerConnection のクローズや通知はロックを解放してから行います。
+// 通知とリソース解放はロックを解放してから行います。
 func (r *Room) remove(p *Peer) (empty bool, removed bool) {
 	r.mu.Lock()
 	if _, ok := r.peers[p.ID]; !ok {
@@ -76,9 +62,16 @@ func (r *Room) remove(p *Peer) (empty bool, removed bool) {
 		}
 	}
 
-	// 送信処理から切り離してからリソースを解放する。
 	p.Close()
 	return empty, true
+}
+
+// get は peer ID から在室者を引きます。シグナリングの中継先解決に使います。
+func (r *Room) get(id string) (*Peer, bool) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	p, ok := r.peers[id]
+	return p, ok
 }
 
 // snapshot は在室者一覧を ID 順で返します (UI の表示順を安定させるため)。
@@ -122,45 +115,18 @@ func (r *Room) broadcast(msg Outbound, exceptID string) {
 	}
 }
 
-// publish は参加者 p が送信を開始したトラックを他の参加者へ転送する準備をします。
-//
-// 1 参加者につき音声 1 本・映像 1 本を想定しています。
-// 画面共有は映像トラックの replaceTrack によって行われるため、
-// ここでは「映像が 1 本」という前提が保たれます。
-func (r *Room) publish(p *Peer, remote *webrtc.TrackRemote) {
-	kind := remote.Kind().String()
-	codec := remote.Codec().RTPCodecCapability
-
-	// 転送用のローカルトラック。同じトラックを複数の PeerConnection に
-	// AddTrack すると、WriteRTP 1 回で全員へ配信されます。
-	local, err := webrtc.NewTrackLocalStaticRTP(codec, p.ID+"-"+kind, p.ID)
-	if err != nil {
-		r.hub.log.Error("failed to create forwarding track", "peer", p.ID, "kind", kind, "err", err)
-		return
+// relay は 1 対 1 のシグナリングメッセージを宛先へ転送します。
+// 宛先が退室済みの場合は ErrPeerNotFound を返します。
+func (r *Room) relay(from *Peer, to string, msg Outbound) error {
+	target, ok := r.get(to)
+	if !ok {
+		return ErrPeerNotFound
 	}
-
-	pub := &Publication{
-		publisher: p,
-		kind:      kind,
-		ssrc:      uint32(remote.SSRC()),
-		remote:    remote,
-		local:     local,
-		done:      make(chan struct{}),
+	// From はサーバー側で必ず上書きし、クライアントによる成りすましを防ぐ。
+	msg.From = from.ID
+	msg.FromName = from.Name
+	if err := target.Send(msg); err != nil {
+		return err
 	}
-	if !p.addPublication(pub) {
-		r.hub.log.Warn("duplicate publication ignored", "peer", p.ID, "kind", kind)
-		return
-	}
-
-	r.hub.log.Info("track published", "room", r.ID, "peer", p.ID, "kind", kind, "ssrc", pub.ssrc)
-
-	for _, q := range r.snapshot() {
-		if q.ID == p.ID {
-			continue
-		}
-		q.addSubscription(pub)
-	}
-
-	// RTP の読み出しと転送はトラックごとに 1 goroutine で行う。
-	go p.forward(pub)
+	return nil
 }

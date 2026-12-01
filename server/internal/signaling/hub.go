@@ -8,8 +8,12 @@ import (
 	"github.com/peertalk/server/internal/config"
 )
 
-// ErrRoomFull は会議室の定員に達している場合に返されます。
-var ErrRoomFull = errors.New("room is full")
+var (
+	// ErrRoomFull は会議室の定員に達している場合に返されます。
+	ErrRoomFull = errors.New("room is full")
+	// ErrPeerNotFound はシグナリングの宛先が会議室に存在しない場合に返されます。
+	ErrPeerNotFound = errors.New("peer not found")
+)
 
 // Hub はすべての会議室を管理します。プロセス内の単一インスタンスとして使います。
 // MVP のため永続化は行いません。

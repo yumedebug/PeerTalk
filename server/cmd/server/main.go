@@ -1,4 +1,7 @@
-// PeerTalk は Pion WebRTC を使った小規模ビデオ会議用 SFU サーバーです。
+// PeerTalk は小規模ビデオ会議向けのシグナリングサーバーです。
+//
+// メディアはブラウザ同士が直接やり取りする P2P メッシュ構成で、
+// このサーバーは WebSocket 上で SDP / ICE / チャット / 在室状態を中継するだけです。
 //
 //	go run ./cmd/server
 package main
@@ -23,6 +26,11 @@ import (
 )
 
 func main() {
+	// ローカル開発用。server/.env または リポジトリ直下の .env を読み込む。
+	// 既存の環境変数が優先され、ファイルがなくても動作する。
+	_ = config.LoadDotEnv(".env")
+	_ = config.LoadDotEnv("../.env")
+
 	cfg, err := config.Load()
 	if err != nil {
 		slog.Error("invalid configuration", "err", err)
@@ -100,12 +108,17 @@ func healthHandler(hub *signaling.Hub) http.Handler {
 // configHandler はフロントエンドへ ICE サーバー設定を配布します。
 func configHandler(cfg config.Config) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		iceServer := map[string]any{"urls": cfg.ICEURLs}
+		// TURN は長期認証情報が必要。STUN のみの場合は含めない。
+		if cfg.ICEUsername != "" {
+			iceServer["username"] = cfg.ICEUsername
+			iceServer["credential"] = cfg.ICECredential
+		}
 		writeJSON(w, http.StatusOK, map[string]any{
-			"iceServers": []map[string]any{
-				{"urls": cfg.ICEURLs},
-			},
+			"iceServers":      []map[string]any{iceServer},
 			"maxPeersPerRoom": cfg.MaxPeersPerRoom,
 			"chatMaxLength":   cfg.ChatMaxLength,
+			"topology":        "mesh",
 		})
 	})
 }

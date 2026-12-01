@@ -1,7 +1,6 @@
 package signaling
 
 import (
-	"bytes"
 	"encoding/json"
 	"io"
 	"log/slog"
@@ -13,30 +12,28 @@ import (
 	"time"
 
 	"github.com/gorilla/websocket"
-	"github.com/pion/rtp"
-	"github.com/pion/webrtc/v4"
 
 	"github.com/peertalk/server/internal/config"
 )
 
-// このファイルは WebSocket シグナリングと SFU 転送の結合テストです。
-// ブラウザの代わりに Pion クライアントを使い、実際に RTP が届くところまで検証します。
+// このファイルは P2P メッシュ用シグナリングサーバーの結合テストです。
+// ブラウザの代わりに WebSocket クライアントを使い、
+// 入退室・offer/answer/ICE の中継・チャット・定員を検証します。
 
 func testConfig() config.Config {
 	return config.Config{
 		Addr:            ":0",
 		AllowedOrigins:  []string{"*"},
-		ICEURLs:         nil, // ローカルホストのみなので STUN 不要
+		ICEURLs:         nil, // シグナリングのみなので ICE 設定は不要
 		MaxPeersPerRoom: 4,
 		ChatMaxLength:   2000,
 		ShutdownTimeout: time.Second,
 	}
 }
 
-func newTestServer(t *testing.T) (*httptest.Server, *Hub) {
+func newTestServer(t *testing.T, cfg config.Config) (*httptest.Server, *Hub) {
 	t.Helper()
 
-	cfg := testConfig()
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
 	hub := NewHub(cfg, log)
 
@@ -50,25 +47,25 @@ func newTestServer(t *testing.T) (*httptest.Server, *Hub) {
 type testClient struct {
 	t    *testing.T
 	conn *websocket.Conn
-	pc   *webrtc.PeerConnection
+	id   string
+
+	// joined は入室時に受け取った joined メッセージ (既存参加者一覧を含む)。
+	joined Outbound
 
 	sendMu sync.Mutex
 
-	joinedCh chan Outbound
-	tracksCh chan *webrtc.TrackRemote
-	chatCh   chan *ChatEvent
-	leftCh   chan string
-	errCh    chan string
-
-	// read loop 専用。SDP / ICE の適用順を守る。
-	remoteSet  bool
-	pendingICE []webrtc.ICECandidateInit
-
-	video *webrtc.TrackLocalStaticRTP
-	id    string
+	joinedCh     chan Outbound
+	peerJoinedCh chan Outbound
+	peerLeftCh   chan string
+	peerStateCh  chan *PeerInfo
+	chatCh       chan *ChatEvent
+	offerCh      chan Outbound
+	answerCh     chan Outbound
+	iceCh        chan Outbound
+	errCh        chan string
 }
 
-func newTestClient(t *testing.T, ts *httptest.Server, name string, publishVideo bool) *testClient {
+func newTestClient(t *testing.T, ts *httptest.Server, room, name string) *testClient {
 	t.Helper()
 
 	wsURL := "ws" + strings.TrimPrefix(ts.URL, "http") + "/ws"
@@ -77,44 +74,25 @@ func newTestClient(t *testing.T, ts *httptest.Server, name string, publishVideo 
 		t.Fatalf("dial websocket: %v", err)
 	}
 
-	pc, err := webrtc.NewPeerConnection(webrtc.Configuration{})
-	if err != nil {
-		t.Fatalf("create peer connection: %v", err)
-	}
-
 	c := &testClient{
-		t:        t,
-		conn:     conn,
-		pc:       pc,
-		joinedCh: make(chan Outbound, 4),
-		tracksCh: make(chan *webrtc.TrackRemote, 8),
-		chatCh:   make(chan *ChatEvent, 16),
-		leftCh:   make(chan string, 4),
-		errCh:    make(chan string, 4),
+		t:            t,
+		conn:         conn,
+		joinedCh:     make(chan Outbound, 8),
+		peerJoinedCh: make(chan Outbound, 8),
+		peerLeftCh:   make(chan string, 8),
+		peerStateCh:  make(chan *PeerInfo, 8),
+		chatCh:       make(chan *ChatEvent, 16),
+		offerCh:      make(chan Outbound, 8),
+		answerCh:     make(chan Outbound, 8),
+		iceCh:        make(chan Outbound, 8),
+		errCh:        make(chan string, 8),
 	}
-
-	pc.OnTrack(func(track *webrtc.TrackRemote, _ *webrtc.RTPReceiver) {
-		select {
-		case c.tracksCh <- track:
-		default:
-		}
-	})
-
-	pc.OnICECandidate(func(candidate *webrtc.ICECandidate) {
-		if candidate == nil {
-			return
-		}
-		init := candidate.ToJSON()
-		if err := c.send(Inbound{Type: TypeICE, Candidate: &init}); err != nil {
-			t.Logf("send ICE: %v", err)
-		}
-	})
 
 	go c.readLoop()
 
 	if err := c.send(Inbound{
 		Type: TypeJoin,
-		Room: "test",
+		Room: room,
 		Name: name,
 		Mic:  boolPtr(true),
 		Cam:  boolPtr(true),
@@ -125,45 +103,12 @@ func newTestClient(t *testing.T, ts *httptest.Server, name string, publishVideo 
 	select {
 	case msg := <-c.joinedCh:
 		c.id = msg.SelfID
-	case <-time.After(10 * time.Second):
+		c.joined = msg
+	case <-time.After(5 * time.Second):
 		t.Fatal("timed out waiting for joined")
 	}
 
-	if publishVideo {
-		video, err := webrtc.NewTrackLocalStaticRTP(
-			webrtc.RTPCodecCapability{MimeType: webrtc.MimeTypeVP8, ClockRate: 90000},
-			"video", "test",
-		)
-		if err != nil {
-			t.Fatalf("create video track: %v", err)
-		}
-		if _, err := pc.AddTrack(video); err != nil {
-			t.Fatalf("add video track: %v", err)
-		}
-		c.video = video
-	} else {
-		// 受信専用でも m-line が必要なため recvonly transceiver を 1 本用意する。
-		if _, err := pc.AddTransceiverFromKind(
-			webrtc.RTPCodecTypeVideo,
-			webrtc.RTPTransceiverInit{Direction: webrtc.RTPTransceiverDirectionRecvonly},
-		); err != nil {
-			t.Fatalf("add recvonly transceiver: %v", err)
-		}
-	}
-
-	offer, err := pc.CreateOffer(nil)
-	if err != nil {
-		t.Fatalf("create offer: %v", err)
-	}
-	if err := pc.SetLocalDescription(offer); err != nil {
-		t.Fatalf("set local offer: %v", err)
-	}
-	if err := c.send(Inbound{Type: TypeOffer, SDP: offer.SDP}); err != nil {
-		t.Fatalf("send offer: %v", err)
-	}
-
 	t.Cleanup(func() {
-		_ = pc.Close()
 		_ = conn.Close()
 	})
 
@@ -171,44 +116,6 @@ func newTestClient(t *testing.T, ts *httptest.Server, name string, publishVideo 
 }
 
 func boolPtr(v bool) *bool { return &v }
-
-// waitForPublishedTracks はサーバー側で配信トラックが登録されるまで待ちます。
-// 「後から入室した参加者」の経路を確実にテストするために使います。
-func waitForPublishedTracks(t *testing.T, hub *Hub, want int) {
-	t.Helper()
-	deadline := time.Now().Add(10 * time.Second)
-	for {
-		hub.mu.Lock()
-		rooms := make([]*Room, 0, len(hub.rooms))
-		for _, r := range hub.rooms {
-			rooms = append(rooms, r)
-		}
-		hub.mu.Unlock()
-
-		count := 0
-		for _, r := range rooms {
-			for _, p := range r.snapshot() {
-				count += len(p.publicationsSnapshot())
-			}
-		}
-		if count >= want {
-			return
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("timed out waiting for %d published tracks (got %d)", want, count)
-		}
-		time.Sleep(20 * time.Millisecond)
-	}
-}
-
-func (c *testClient) flushPendingICE() {
-	for _, candidate := range c.pendingICE {
-		if err := c.pc.AddICECandidate(candidate); err != nil {
-			c.t.Logf("client add pending ICE: %v", err)
-		}
-	}
-	c.pendingICE = nil
-}
 
 func (c *testClient) send(msg Inbound) error {
 	c.sendMu.Lock()
@@ -232,187 +139,213 @@ func (c *testClient) readLoop() {
 		switch msg.Type {
 		case TypeJoined:
 			c.joinedCh <- msg
-		case TypeOffer:
-			if err := c.pc.SetRemoteDescription(webrtc.SessionDescription{
-				Type: webrtc.SDPTypeOffer, SDP: msg.SDP,
-			}); err != nil {
-				c.t.Errorf("client set remote offer: %v", err)
-				return
-			}
-			c.remoteSet = true
-			c.flushPendingICE()
-
-			answer, err := c.pc.CreateAnswer(nil)
-			if err != nil {
-				c.t.Errorf("client create answer: %v", err)
-				return
-			}
-			if err := c.pc.SetLocalDescription(answer); err != nil {
-				c.t.Errorf("client set local answer: %v", err)
-				return
-			}
-			if err := c.send(Inbound{Type: TypeAnswer, SDP: answer.SDP}); err != nil {
-				c.t.Logf("client send answer: %v", err)
-			}
-		case TypeAnswer:
-			if err := c.pc.SetRemoteDescription(webrtc.SessionDescription{
-				Type: webrtc.SDPTypeAnswer, SDP: msg.SDP,
-			}); err != nil {
-				c.t.Errorf("client set remote answer: %v", err)
-				return
-			}
-			c.remoteSet = true
-			c.flushPendingICE()
-		case TypeICE:
-			if msg.Candidate == nil {
-				continue
-			}
-			if !c.remoteSet {
-				c.pendingICE = append(c.pendingICE, *msg.Candidate)
-				continue
-			}
-			if err := c.pc.AddICECandidate(*msg.Candidate); err != nil {
-				c.t.Logf("client add ICE: %v", err)
+		case TypePeerJoined:
+			c.peerJoinedCh <- msg
+		case TypePeerLeft:
+			c.peerLeftCh <- msg.PeerID
+		case TypePeerState:
+			if msg.Peer != nil {
+				c.peerStateCh <- msg.Peer
 			}
 		case TypeChat:
 			if msg.Chat != nil {
 				c.chatCh <- msg.Chat
 			}
-		case TypePeerLeft:
-			c.leftCh <- msg.PeerID
+		case TypeOffer:
+			c.offerCh <- msg
+		case TypeAnswer:
+			c.answerCh <- msg
+		case TypeICE:
+			c.iceCh <- msg
 		case TypeError:
 			c.errCh <- msg.Message
 		}
 	}
 }
 
-func (c *testClient) writeVideo(t *testing.T, stop <-chan struct{}) {
+func (c *testClient) waitJoined(t *testing.T) Outbound {
 	t.Helper()
-	if c.video == nil {
-		t.Fatal("writeVideo called on non-publisher")
+	select {
+	case msg := <-c.joinedCh:
+		return msg
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for joined")
+		return Outbound{}
 	}
-
-	go func() {
-		ticker := time.NewTicker(20 * time.Millisecond)
-		defer ticker.Stop()
-
-		var seq uint16
-		var ts uint32
-		for {
-			select {
-			case <-stop:
-				return
-			case <-ticker.C:
-				pkt := &rtp.Packet{
-					Header: rtp.Header{
-						Version:        2,
-						PayloadType:    96,
-						SequenceNumber: seq,
-						Timestamp:      ts,
-					},
-					Payload: []byte{0x90, 0x00, 0x00, 0x01, 0xde, 0xad, 0xbe, 0xef},
-				}
-				_ = c.video.WriteRTP(pkt) // binding 前は破棄されるが、接続後に流れ始める
-				seq++
-				ts += 3000
-			}
-		}
-	}()
 }
 
-func TestSFUForwardsVideoAndPresence(t *testing.T) {
-	ts, hub := newTestServer(t)
-
-	publisher := newTestClient(t, ts, "publisher", true)
-	publisher.writeVideo(t, make(chan struct{}))
-	defer func() {
-		_ = publisher.pc.Close()
-		_ = publisher.conn.Close()
-	}()
-
-	// 配信が確立してから受信者を入室させる (後入室の購読経路を検証)。
-	waitForPublishedTracks(t, hub, 1)
-
-	receiver := newTestClient(t, ts, "receiver", false)
-
-	// 新規参加者には既存 publisher のトラックが届く。
-	var track *webrtc.TrackRemote
+func (c *testClient) waitPeerJoined(t *testing.T) Outbound {
+	t.Helper()
 	select {
-	case track = <-receiver.tracksCh:
-	case <-time.After(30 * time.Second):
-		t.Fatal("timed out waiting for forwarded track")
+	case msg := <-c.peerJoinedCh:
+		return msg
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for peer-joined")
+		return Outbound{}
+	}
+}
+
+func (c *testClient) waitError(t *testing.T) string {
+	t.Helper()
+	select {
+	case msg := <-c.errCh:
+		return msg
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for error")
+		return ""
+	}
+}
+
+// TestJoinPresenceChatAndLeave は入室・在室通知・チャット・退出通知を検証します。
+func TestJoinPresenceChatAndLeave(t *testing.T) {
+	cfg := testConfig()
+	ts, hub := newTestServer(t, cfg)
+
+	alice := newTestClient(t, ts, "test", "alice")
+	bob := newTestClient(t, ts, "test", "bob")
+
+	// alice には bob の入室が通知される。
+	evt := alice.waitPeerJoined(t)
+	if evt.Peer == nil || evt.Peer.ID != bob.id || evt.Peer.Name != "bob" {
+		t.Fatalf("unexpected peer-joined: %+v", evt.Peer)
 	}
 
-	if track.Kind() != webrtc.RTPCodecTypeVideo {
-		t.Fatalf("unexpected track kind: %s", track.Kind())
-	}
-	if track.StreamID() != publisher.id {
-		t.Errorf("stream id = %q, want publisher id %q", track.StreamID(), publisher.id)
+	// bob の joined には alice が含まれる。
+	if len(bob.joined.Peers) != 1 || bob.joined.Peers[0].ID != alice.id {
+		t.Fatalf("unexpected joined peers for bob: %+v", bob.joined.Peers)
 	}
 
-	if err := track.SetReadDeadline(time.Now().Add(20 * time.Second)); err != nil {
-		t.Fatalf("set read deadline: %v", err)
+	// チャットは送信者を含む全員へ配信される。
+	if err := alice.send(Inbound{Type: TypeChat, Text: "hello"}); err != nil {
+		t.Fatalf("send chat: %v", err)
 	}
-	pkt, _, err := track.ReadRTP()
-	if err != nil {
-		t.Fatalf("read forwarded RTP: %v", err)
+	for name, c := range map[string]*testClient{"alice": alice, "bob": bob} {
+		select {
+		case chat := <-c.chatCh:
+			if chat.Text != "hello" || chat.FromName != "alice" || chat.From != alice.id {
+				t.Errorf("%s: unexpected chat event: %+v", name, chat)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatalf("%s: timed out waiting for chat", name)
+		}
 	}
-	if !bytes.Equal(pkt.Payload, []byte{0x90, 0x00, 0x00, 0x01, 0xde, 0xad, 0xbe, 0xef}) {
-		t.Errorf("unexpected payload: %x", pkt.Payload)
+
+	// 状態更新は送信者以外へ配信される。
+	if err := alice.send(Inbound{Type: TypeState, Mic: boolPtr(false)}); err != nil {
+		t.Fatalf("send state: %v", err)
+	}
+	select {
+	case info := <-bob.peerStateCh:
+		if info.ID != alice.id || info.Mic {
+			t.Errorf("unexpected peer-state: %+v", info)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for peer-state")
+	}
+
+	// 切断すると peer-left が届く。
+	_ = alice.conn.Close()
+	select {
+	case id := <-bob.peerLeftCh:
+		if id != alice.id {
+			t.Errorf("peer-left id = %q, want %q", id, alice.id)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for peer-left")
 	}
 
 	rooms, peers := hub.Stats()
-	if rooms != 1 || peers != 2 {
-		t.Errorf("stats = rooms %d peers %d, want 1/2", rooms, peers)
+	if rooms != 1 || peers != 1 {
+		t.Errorf("stats = rooms %d peers %d, want 1/1", rooms, peers)
 	}
 }
 
-func TestChatBroadcastAndLeave(t *testing.T) {
-	ts, _ := newTestServer(t)
+// TestSignalingRelay は offer / answer / ICE が宛先参加者だけに中継されることを検証します。
+func TestSignalingRelay(t *testing.T) {
+	ts, _ := newTestServer(t, testConfig())
 
-	a := newTestClient(t, ts, "alice", false)
-	b := newTestClient(t, ts, "bob", false)
+	alice := newTestClient(t, ts, "test", "alice")
+	bob := newTestClient(t, ts, "test", "bob")
+	alice.waitPeerJoined(t)
 
-	if err := a.send(Inbound{Type: TypeChat, Text: "hello"}); err != nil {
-		t.Fatalf("send chat: %v", err)
+	// alice -> bob の offer
+	offerSDP := "v=0\r\no=- 1 2 IN IP4 127.0.0.1\r\n"
+	if err := alice.send(Inbound{Type: TypeOffer, To: bob.id, SDP: offerSDP}); err != nil {
+		t.Fatalf("send offer: %v", err)
 	}
-
-	for _, c := range []*testClient{a, b} {
-		select {
-		case chat := <-c.chatCh:
-			if chat.Text != "hello" || chat.FromName != "alice" || chat.From != a.id {
-				t.Errorf("unexpected chat event: %+v", chat)
-			}
-		case <-time.After(10 * time.Second):
-			t.Fatal("timed out waiting for chat")
-		}
-	}
-
-	// 退出通知
-	_ = a.conn.Close()
 	select {
-	case id := <-b.leftCh:
-		if id != a.id {
-			t.Errorf("peer-left id = %q, want %q", id, a.id)
+	case msg := <-bob.offerCh:
+		if msg.From != alice.id || msg.FromName != "alice" || msg.SDP != offerSDP {
+			t.Errorf("unexpected relayed offer: %+v", msg)
 		}
-	case <-time.After(10 * time.Second):
-		t.Fatal("timed out waiting for peer-left")
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for offer")
+	}
+
+	// bob -> alice の answer
+	answerSDP := "v=0\r\no=- 3 4 IN IP4 127.0.0.1\r\n"
+	if err := bob.send(Inbound{Type: TypeAnswer, To: alice.id, SDP: answerSDP}); err != nil {
+		t.Fatalf("send answer: %v", err)
+	}
+	select {
+	case msg := <-alice.answerCh:
+		if msg.From != bob.id || msg.FromName != "bob" || msg.SDP != answerSDP {
+			t.Errorf("unexpected relayed answer: %+v", msg)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for answer")
+	}
+
+	// ICE candidate は内容を保ったまま中継される。
+	mid := "0"
+	idx := uint16(0)
+	candidate := &ICECandidate{
+		Candidate:     "candidate:1 1 UDP 2122260223 192.0.2.1 50000 typ host",
+		SDPMid:        &mid,
+		SDPMLineIndex: &idx,
+	}
+	if err := bob.send(Inbound{Type: TypeICE, To: alice.id, Candidate: candidate}); err != nil {
+		t.Fatalf("send ICE: %v", err)
+	}
+	select {
+	case msg := <-alice.iceCh:
+		if msg.From != bob.id || msg.Candidate == nil || msg.Candidate.Candidate != candidate.Candidate {
+			t.Errorf("unexpected relayed ICE: %+v", msg)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for ICE")
+	}
+
+	// 宛先が存在しない場合はエラーを返し、接続は維持する。
+	if err := alice.send(Inbound{Type: TypeOffer, To: "deadbeef", SDP: offerSDP}); err != nil {
+		t.Fatalf("send offer to unknown peer: %v", err)
+	}
+	if msg := alice.waitError(t); !strings.Contains(msg, "peer not found") {
+		t.Errorf("unexpected error for unknown destination: %q", msg)
+	}
+
+	// エラー後も通常のチャットは使える。
+	if err := alice.send(Inbound{Type: TypeChat, Text: "still here"}); err != nil {
+		t.Fatalf("send chat after error: %v", err)
+	}
+	select {
+	case chat := <-bob.chatCh:
+		if chat.Text != "still here" {
+			t.Errorf("unexpected chat: %+v", chat)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for chat after relay error")
 	}
 }
 
+// TestRoomCapacity は定員を超えた入室が拒否されることを検証します。
 func TestRoomCapacity(t *testing.T) {
 	cfg := testConfig()
 	cfg.MaxPeersPerRoom = 2
-	log := slog.New(slog.NewTextHandler(io.Discard, nil))
-	hub := NewHub(cfg, log)
+	ts, _ := newTestServer(t, cfg)
 
-	mux := http.NewServeMux()
-	mux.Handle("/ws", NewWebSocketHandler(cfg, hub, log))
-	ts := httptest.NewServer(mux)
-	t.Cleanup(ts.Close)
-
-	_ = newTestClient(t, ts, "a", false)
-	_ = newTestClient(t, ts, "b", false)
+	_ = newTestClient(t, ts, "test", "a")
+	_ = newTestClient(t, ts, "test", "b")
 
 	wsURL := "ws" + strings.TrimPrefix(ts.URL, "http") + "/ws"
 	conn, _, err := websocket.DefaultDialer.Dial(wsURL, nil)
@@ -437,5 +370,66 @@ func TestRoomCapacity(t *testing.T) {
 			}
 			return
 		}
+	}
+}
+
+// TestSignalingRequiresJoin は入室前のシグナリングが拒否されることを検証します。
+func TestSignalingRequiresJoin(t *testing.T) {
+	ts, _ := newTestServer(t, testConfig())
+
+	wsURL := "ws" + strings.TrimPrefix(ts.URL, "http") + "/ws"
+	conn, _, err := websocket.DefaultDialer.Dial(wsURL, nil)
+	if err != nil {
+		t.Fatalf("dial: %v", err)
+	}
+	defer conn.Close()
+
+	if err := conn.WriteJSON(Inbound{Type: TypeOffer, To: "x", SDP: "v=0"}); err != nil {
+		t.Fatalf("send offer: %v", err)
+	}
+
+	_ = conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+	var msg Outbound
+	if err := conn.ReadJSON(&msg); err != nil {
+		t.Fatalf("read error message: %v", err)
+	}
+	if msg.Type != TypeError || !strings.Contains(msg.Message, "join a room") {
+		t.Errorf("unexpected message: %+v", msg)
+	}
+}
+
+// TestJoinValidation は会議室 ID と表示名の検証を確認します。
+func TestJoinValidation(t *testing.T) {
+	ts, _ := newTestServer(t, testConfig())
+	wsURL := "ws" + strings.TrimPrefix(ts.URL, "http") + "/ws"
+
+	cases := []struct {
+		name string
+		msg  Inbound
+		want string
+	}{
+		{"bad room", Inbound{Type: TypeJoin, Room: "bad room!", Name: "a"}, "invalid room id"},
+		{"empty name", Inbound{Type: TypeJoin, Room: "ok", Name: "  "}, "invalid display name"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			conn, _, err := websocket.DefaultDialer.Dial(wsURL, nil)
+			if err != nil {
+				t.Fatalf("dial: %v", err)
+			}
+			defer conn.Close()
+
+			if err := conn.WriteJSON(tc.msg); err != nil {
+				t.Fatalf("send join: %v", err)
+			}
+			_ = conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+			var got Outbound
+			if err := conn.ReadJSON(&got); err != nil {
+				t.Fatalf("read: %v", err)
+			}
+			if got.Type != TypeError || !strings.Contains(got.Message, tc.want) {
+				t.Errorf("unexpected message: %+v", got)
+			}
+		})
 	}
 }

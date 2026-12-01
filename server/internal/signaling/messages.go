@@ -2,18 +2,16 @@ package signaling
 
 import (
 	"time"
-
-	"github.com/pion/webrtc/v4"
 )
 
 // WebSocket でやり取りするメッセージ種別。
-// クライアント → サーバーとサーバー → クライアントで同じ文字列を使います。
+// P2P メッシュ構成のため、offer / answer / ICE は参加者間で中継されます。
 const (
 	TypeJoin       = "join"        // client -> server: 入室
 	TypeJoined     = "joined"      // server -> client: 入室結果 + 既存参加者
-	TypeOffer      = "offer"       // 双方向: SDP offer
-	TypeAnswer     = "answer"      // 双方向: SDP answer
-	TypeICE        = "ice"         // 双方向: ICE candidate
+	TypeOffer      = "offer"       // client -> server -> client: SDP offer
+	TypeAnswer     = "answer"      // client -> server -> client: SDP answer
+	TypeICE        = "ice"         // client -> server -> client: ICE candidate
 	TypeChat       = "chat"        // 双方向: チャット
 	TypeState      = "state"       // client -> server: ミュート等の状態更新
 	TypePeerJoined = "peer-joined" // server -> client: 参加者追加
@@ -33,11 +31,14 @@ type Inbound struct {
 	Cam     *bool  `json:"cam,omitempty"`
 	Sharing *bool  `json:"sharing,omitempty"`
 
+	// offer / answer / ice の宛先 peer ID
+	To string `json:"to,omitempty"`
+
 	// offer / answer
 	SDP string `json:"sdp,omitempty"`
 
 	// ice
-	Candidate *webrtc.ICECandidateInit `json:"candidate,omitempty"`
+	Candidate *ICECandidate `json:"candidate,omitempty"`
 
 	// chat
 	Text string `json:"text,omitempty"`
@@ -54,10 +55,23 @@ type Outbound struct {
 	Peer   *PeerInfo  `json:"peer,omitempty"`
 	PeerID string     `json:"peerId,omitempty"`
 
-	SDP       string                   `json:"sdp,omitempty"`
-	Candidate *webrtc.ICECandidateInit `json:"candidate,omitempty"`
-	Chat      *ChatEvent               `json:"chat,omitempty"`
-	Message   string                   `json:"message,omitempty"`
+	// offer / answer / ice の送信元
+	From     string `json:"from,omitempty"`
+	FromName string `json:"fromName,omitempty"`
+
+	SDP       string        `json:"sdp,omitempty"`
+	Candidate *ICECandidate `json:"candidate,omitempty"`
+	Chat      *ChatEvent    `json:"chat,omitempty"`
+	Message   string        `json:"message,omitempty"`
+}
+
+// ICECandidate は RTCIceCandidateInit と互換の JSON です。
+// サーバーは内容を解釈せず、そのまま宛先へ中継します。
+type ICECandidate struct {
+	Candidate        string  `json:"candidate"`
+	SDPMid           *string `json:"sdpMid,omitempty"`
+	SDPMLineIndex    *uint16 `json:"sdpMLineIndex,omitempty"`
+	UsernameFragment *string `json:"usernameFragment,omitempty"`
 }
 
 // PeerInfo は UI 表示に必要な参加者の公開情報です。

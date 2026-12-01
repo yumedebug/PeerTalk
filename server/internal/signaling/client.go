@@ -99,6 +99,12 @@ func (c *wsClient) Send(msg Outbound) error {
 	c.writeMu.Lock()
 	defer c.writeMu.Unlock()
 
+	select {
+	case <-c.closed:
+		return errPeerClosed
+	default:
+	}
+
 	if err := c.conn.SetWriteDeadline(time.Now().Add(writeWait)); err != nil {
 		return err
 	}
@@ -174,21 +180,9 @@ func (c *wsClient) handle(msg Inbound) {
 	case TypeOffer:
 		c.handleOffer(msg)
 	case TypeAnswer:
-		if c.peer == nil {
-			c.sendError("join a room before sending an answer")
-			return
-		}
-		c.peer.DeliverAnswer(msg.SDP)
+		c.handleAnswer(msg)
 	case TypeICE:
-		if c.peer == nil {
-			return // 入室前の candidate は無視
-		}
-		if msg.Candidate == nil {
-			return
-		}
-		if err := c.peer.AddICECandidate(*msg.Candidate); err != nil {
-			c.log.Debug("failed to add ICE candidate", "err", err)
-		}
+		c.handleICE(msg)
 	case TypeChat:
 		c.handleChat(msg)
 	case TypeState:
@@ -216,12 +210,7 @@ func (c *wsClient) handleJoin(msg Inbound) {
 		return
 	}
 
-	p, err := newPeer(newPeerID(), name, c, c.cfg, c.log)
-	if err != nil {
-		c.log.Error("failed to create peer", "err", err)
-		c.sendError("failed to initialize WebRTC")
-		return
-	}
+	p := newPeer(newPeerID(), name, c)
 	p.SetState(msg.Mic, msg.Cam, msg.Sharing)
 
 	r, err := c.hub.Join(roomID, p)
@@ -232,15 +221,15 @@ func (c *wsClient) handleJoin(msg Inbound) {
 			c.log.Error("failed to join room", "err", err)
 			c.sendError("failed to join room")
 		}
-		p.Close() // 失敗時は接続も閉じる
+		p.Close()
 		return
 	}
 
 	c.peer = p
 	c.room = r
 
-	// 既存参加者を返す (自分は除く)。
-	peers := make([]PeerInfo, 0)
+	// 既存参加者を返す (自分は除く)。新規参加者はこの一覧に対して offer を出す。
+	peers := make([]PeerInfo, 0, len(r.snapshot()))
 	for _, info := range r.peerInfos() {
 		if info.ID != p.ID {
 			peers = append(peers, info)
@@ -261,20 +250,82 @@ func (c *wsClient) handleJoin(msg Inbound) {
 	r.broadcast(Outbound{Type: TypePeerJoined, Peer: &info}, p.ID)
 }
 
+// handleOffer はクライアントから届いた SDP offer を宛先参加者へ中継します。
+// サーバーは SDP を解釈しません。
 func (c *wsClient) handleOffer(msg Inbound) {
-	if c.peer == nil {
+	if c.peer == nil || c.room == nil {
 		c.sendError("join a room before sending an offer")
+		return
+	}
+	to := strings.TrimSpace(msg.To)
+	if to == "" {
+		c.sendError("offer requires a destination peer id")
+		return
+	}
+	if to == c.peer.ID {
+		c.sendError("cannot send an offer to yourself")
 		return
 	}
 	if strings.TrimSpace(msg.SDP) == "" {
 		c.sendError("offer sdp is empty")
 		return
 	}
-	if err := c.peer.HandleInitialOffer(msg.SDP); err != nil {
-		c.log.Warn("failed to handle offer", "err", err)
-		c.sendError("invalid offer: " + err.Error())
-		// ネゴシエーション失敗は復旧できないため接続を閉じる。
-		_ = c.Close()
+
+	c.relay(msg.To, Outbound{Type: TypeOffer, SDP: msg.SDP}, "offer")
+}
+
+// handleAnswer はクライアントから届いた SDP answer を宛先参加者へ中継します。
+func (c *wsClient) handleAnswer(msg Inbound) {
+	if c.peer == nil || c.room == nil {
+		c.sendError("join a room before sending an answer")
+		return
+	}
+	to := strings.TrimSpace(msg.To)
+	if to == "" {
+		c.sendError("answer requires a destination peer id")
+		return
+	}
+	if to == c.peer.ID {
+		c.sendError("cannot send an answer to yourself")
+		return
+	}
+	if strings.TrimSpace(msg.SDP) == "" {
+		c.sendError("answer sdp is empty")
+		return
+	}
+
+	c.relay(msg.To, Outbound{Type: TypeAnswer, SDP: msg.SDP}, "answer")
+}
+
+// handleICE は ICE candidate を宛先参加者へ中継します。
+// 内容は解釈せず、RTCIceCandidateInit 互換の JSON をそのまま渡します。
+func (c *wsClient) handleICE(msg Inbound) {
+	if c.peer == nil || c.room == nil {
+		return // 入室前の candidate は無視
+	}
+	to := strings.TrimSpace(msg.To)
+	if to == "" || msg.Candidate == nil {
+		return
+	}
+	if to == c.peer.ID {
+		return
+	}
+
+	c.relay(to, Outbound{Type: TypeICE, Candidate: msg.Candidate}, "ice")
+}
+
+// relay は 1 対 1 メッセージを中継し、宛先不在をエラーとして返します。
+func (c *wsClient) relay(to string, msg Outbound, kind string) {
+	err := c.room.relay(c.peer, to, msg)
+	switch {
+	case err == nil:
+		return
+	case errors.Is(err, ErrPeerNotFound):
+		c.sendError("peer not found: " + to)
+	case errors.Is(err, errPeerClosed):
+		// 宛先が同時に退出した場合は無視してよい。
+	default:
+		c.log.Debug("failed to relay signaling message", "kind", kind, "to", to, "err", err)
 	}
 }
 
