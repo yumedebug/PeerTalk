@@ -1,8 +1,10 @@
 import { useEffect, useRef } from "react";
 
-import { CameraOffIcon, MicOffIcon } from "./Icons";
+import { CameraOffIcon, MicOffIcon, PinIcon } from "./Icons";
 
 export interface VideoTileProps {
+  /** 固定・スポットライトの対象を識別する ID。 */
+  id?: string;
   stream: MediaStream | null;
   /** MediaStream の addTrack を検知して再描画するためのカウンタ。 */
   epoch?: number;
@@ -13,9 +15,16 @@ export interface VideoTileProps {
   isLocal?: boolean;
   connectionState?: RTCPeerConnectionState;
   onPlayBlocked?: () => void;
+  pinned?: boolean;
+  onTogglePin?: (id: string) => void;
+  /** フィルムストリップなど小さく表示するタイル。 */
+  compact?: boolean;
+  /** スポットライト / サイドバーのメイン表示。 */
+  featured?: boolean;
 }
 
 export function VideoTile({
+  id = "",
   stream,
   epoch = 0,
   name,
@@ -25,6 +34,10 @@ export function VideoTile({
   isLocal = false,
   connectionState,
   onPlayBlocked,
+  pinned = false,
+  onTogglePin,
+  compact = false,
+  featured = false,
 }: VideoTileProps) {
   const videoRef = useRef<HTMLVideoElement | null>(null);
 
@@ -58,7 +71,9 @@ export function VideoTile({
     <div
       className={`tile${isLocal ? " tile-local" : ""}${
         sharing ? " tile-sharing" : ""
-      }${showVideo ? "" : " tile-avatar-mode"}`}
+      }${showVideo ? "" : " tile-avatar-mode"}${
+        compact ? " tile-compact" : ""
+      }${featured ? " tile-featured" : ""}${pinned ? " is-pinned" : ""}`}
     >
       <video
         ref={videoRef}
@@ -85,9 +100,30 @@ export function VideoTile({
 
       {sharing && <div className="tile-badge">画面共有中</div>}
 
+      {onTogglePin && (
+        <button
+          type="button"
+          className={`tile-pin${pinned ? " is-pinned" : ""}`}
+          onClick={(event) => {
+            event.stopPropagation();
+            onTogglePin(id);
+          }}
+          aria-pressed={pinned}
+          aria-label={pinned ? `${name}の固定を解除` : `${name}を固定`}
+          title={pinned ? "固定を解除" : "この参加者を固定"}
+        >
+          <PinIcon size={compact ? 13 : 15} />
+        </button>
+      )}
+
       <div className="tile-footer">
         <div className="tile-name">
           <span>{isLocal ? `${name} (あなた)` : name}</span>
+          {pinned && (
+            <span className="tile-pinned-mark" title="固定中">
+              <PinIcon size={12} />
+            </span>
+          )}
           {!micOn && (
             <span className="tile-mic" title="ミュート中">
               <MicOffIcon size={14} />
@@ -104,7 +140,7 @@ export function VideoTile({
   );
 }
 
-function initials(name: string): string {
+export function initials(name: string): string {
   const trimmed = name.trim();
   if (!trimmed) return "?";
   // 日本語などマルチバイト文字は先頭 1 文字、ラテン文字は先頭 2 文字。

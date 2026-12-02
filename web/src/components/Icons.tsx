@@ -152,3 +152,62 @@ export function CopyCheckIcon(props: IconProps) {
     </Svg>
   );
 }
+
+export function PinIcon(props: IconProps) {
+  return (
+    <Svg {...props}>
+      <path d="M12 17v5" />
+      <path d="M9 10.8V5a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v5.8a2 2 0 0 0 .7 1.5l1.6 1.3a1 1 0 0 1-.6 1.8H7.3a1 1 0 0 1-.6-1.8l1.6-1.3a2 2 0 0 0 .7-1.5Z" />
+    </Svg>
+  );
+}
+
+export function PinOffIcon(props: IconProps) {
+  return (
+    <Svg {...props}>
+      <path d="M12 17v5" />
+      <path d="M9 10.8V5a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v5.8a2 2 0 0 0 .7 1.5l1.6 1.3a1 1 0 0 1-.6 1.8H7.3a1 1 0 0 1-.6-1.8l1.6-1.3a2 2 0 0 0 .7-1.5Z" />
+      <path d="m3 3 18 18" />
+    </Svg>
+  );
+}
+
+export function LayoutIcon(props: IconProps) {
+  return (
+    <Svg {...props}>
+      <rect x="3" y="3" width="18" height="18" rx="2" />
+      <path d="M3 10h18" />
+      <path d="M10 10v11" />
+    </Svg>
+  );
+}
+
+export function GridIcon(props: IconProps) {
+  return (
+    <Svg {...props}>
+      <rect x="3" y="3" width="7" height="7" rx="1.4" />
+      <rect x="14" y="3" width="7" height="7" rx="1.4" />
+      <rect x="3" y="14" width="7" height="7" rx="1.4" />
+      <rect x="14" y="14" width="7" height="7" rx="1.4" />
+    </Svg>
+  );
+}
+
+export function SpotlightIcon(props: IconProps) {
+  return (
+    <Svg {...props}>
+      <rect x="3" y="3" width="18" height="12" rx="2" />
+      <rect x="6" y="18" width="4" height="3" rx="1" />
+      <rect x="14" y="18" width="4" height="3" rx="1" />
+    </Svg>
+  );
+}
+
+export function SidebarIcon(props: IconProps) {
+  return (
+    <Svg {...props}>
+      <rect x="3" y="3" width="18" height="18" rx="2" />
+      <path d="M16 3v18" />
+    </Svg>
+  );
+}
