@@ -309,17 +309,19 @@ coturn は `3478/udp` と UDP リレーポート `49160-49200` を使用しま�
 | `VITE_SIGNALING_URL` | `wss://peertalk.example.com/ws` | 推奨 |
 | `VITE_API_BASE_URL` | `https://peertalk.example.com` | 任意 |
 
-- `VITE_SIGNALING_URL` を省略した場合、Pages 上では
-  `wss://<user>.github.io/ws` に接続しようとするため動作しません。
-- バックエンド側の `ALLOWED_ORIGINS` に
-  `https://<user>.github.io` を追加してください (パスは含めません)。
+- `VITE_SIGNALING_URL` を省略した場合、Pages 上では `wss://<公開ホスト>/ws` に
+  接続しようとするため、別ホストのバックエンドへ繋ぐ場合は必ず設定してください。
+- バックエンド側の `ALLOWED_ORIGINS` に公開オリジンを追加してください
+  (パスは含めません)。このリポジトリはカスタムドメインを使用しており、
+  現在の公開 URL は `https://amula.me/PeerTalk/` のため
+  `https://amula.me` を許可します。
 - Pages は HTTPS なので、バックエンドも **WSS / HTTPS** が必要です
   (混在コンテンツはブロックされます)。
 
 ### 8.3 base パス
 
-プロジェクトページ (`https://<user>.github.io/PeerTalk/`) では
-ビルド時に `VITE_BASE=/PeerTalk/` が自動で設定されます
+プロジェクトページ (`https://<user>.github.io/PeerTalk/`、カスタムドメイン設定時は
+`https://amula.me/PeerTalk/`) では、ビルド時に `VITE_BASE=/PeerTalk/` が自動で設定されます
 (ワークフロー内で `/${{ github.event.repository.name }}/` を渡しています)。
 
 ローカルで同じパスを試す場合:
