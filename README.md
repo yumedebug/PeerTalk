@@ -1,19 +1,22 @@
 # PeerTalk
 
-Go のシグナリングサーバー + React + ブラウザ WebRTC で作る、小規模チーム向けの
-**P2P ビデオ会議** MVP です。
+Cloudflare Workers (Durable Object) または Go のシグナリングサーバー + React +
+ブラウザ WebRTC で作る、小規模チーム向けの **P2P ビデオ会議** MVP です。
 
-音声・映像は参加者のブラウザ同士が **直接** やり取りし、Go サーバーは
+音声・映像は参加者のブラウザ同士が **直接** やり取りし、シグナリング側は
 入退室・SDP / ICE の交換・チャット・在室状態だけを中継します。
-そのためサーバーは UDP を公開する必要がなく、GitHub Pages のような静的ホスティングに
-フロントエンドを置く構成も取れます。
+既定の公開構成は **Cloudflare Workers** で、VPS も常駐プロセスも不要です。
+同じプロトコルを実装した Go サーバーも同梱しているため、自前ホストも選べます。
+
+> **公開デモ**: <https://peertalk.nknk.workers.dev>
 
 > **ステータス**
 >
+> - ✅ Cloudflare Workers + Durable Object 版 (VPS 不要・無料枠で動作)
 > - ✅ Go シグナリングサーバー (WebSocket / 入退室 / 中継 / チャット / 状態)
 > - ✅ React + TypeScript フロントエンド (ロビー / ビデオタイル / ミュート / 画面共有 / チャット)
 > - ✅ P2P メッシュ (perfect negotiation 対応、ICE バッファリング)
-> - ✅ Go 統合テスト / Chromium による E2E 確認
+> - ✅ Go 統合テスト / Chromium による E2E 確認 (Cloudflare 本番環境でも確認済み)
 > - ✅ マルチステージ Dockerfile / docker-compose / GitHub Pages ワークフロー
 > - ⏳ AI 議事録 (Whisper 文字起こし + 要約) はロードマップ
 
@@ -24,13 +27,13 @@ Go のシグナリングサーバー + React + ブラウザ WebRTC で作る、�
 | 機能 | 実装 |
 | --- | --- |
 | メディア | ブラウザ間の P2P メッシュ (N-1 本の PeerConnection) |
-| シグナリング | WebSocket (JSON) + Go |
-| 会議室 | インメモリ、最大 6 人 (環境変数で 2〜16 に変更可) |
+| シグナリング | Cloudflare Worker + Durable Object / Go (同一プロトコル) |
+| 会議室 | Durable Object またはインメモリ、最大 6 人 (環境変数で 2〜16 に変更可) |
 | マイク / カメラ | ON / OFF (`track.enabled`)、状態を全員へ同期 |
 | 画面共有 | `RTCRtpSender.replaceTrack()` (再ネゴシエーション不要) |
 | チャット | WebSocket 経由で全員へ配信 (保存なし) |
 | 招待 | URL の `?room=<会議室ID>` を共有 |
-| デプロイ | Go 単体 / Docker / GitHub Pages (フロントのみ) |
+| デプロイ | Cloudflare Workers (推奨) / Go 単体 / Docker / GitHub Pages (フロントのみ) |
 
 ### P2P メッシュのトレードオフ
 
@@ -53,19 +56,21 @@ Go のシグナリングサーバー + React + ブラウザ WebRTC で作る、�
 ```text
              WebSocket (SDP / ICE / chat / presence)
   Browser A ───────────────┐
-  Browser B ───────────────┼────────► Go signaling server
-  Browser C ───────────────┘            ├─ Hub  : 会議室管理
-                                        ├─ Room : 在室者・中継
-                                        └─ Peer : 接続ごとの状態
+  Browser B ───────────────┼──► Cloudflare Worker /ws
+  Browser C ───────────────┘        └─ Durable Object (会議室ごと)
+                                      └─ 在室者・中継
+
+  (自前ホストの場合は Go サーバーが同じ役割を担当)
 
                ┌──────── 直接 P2P (DTLS-SRTP) ────────┐
                ▼                                      ▼
   Browser A ◄────────────► Browser B ◄────────────► Browser C
 ```
 
-- **サーバーはメディアを一切扱いません。** offer / answer / ICE を宛先へ転送するだけです。
+- **シグナリング側はメディアを一切扱いません。** offer / answer / ICE を宛先へ
+  転送するだけです。Cloudflare の場合も音声・映像は Workers を通りません。
 - 各ブラウザは「自分 + 他の参加者」の数だけ `RTCPeerConnection` を作ります。
-- サーバーに必要なのは HTTP / WebSocket のポートだけ。TURN を用意すれば
+- 公開に必要なのは HTTPS / WSS だけです。TURN を用意すれば
   厳しい NAT 環境でも接続できます。
 
 ### offer の方向と glare 回避
@@ -103,7 +108,23 @@ MVP では **映像トラックの差し替え** で実装しています。
 
 ```text
 PeerTalk/
-├── server/                          # Go シグナリングサーバー
+├── web/                             # React + TypeScript (Vite)
+│   ├── worker/index.ts              # Cloudflare Worker + Durable Object (シグナリング)
+│   ├── wrangler.toml                # Workers / Durable Object / assets 設定
+│   ├── tsconfig.worker.json         # Worker 用の型チェック設定
+│   ├── src/
+│   │   ├── components/              # Lobby / Room / VideoTile / ChatPanel / ControlBar
+│   │   ├── hooks/usePeerTalk.ts     # セッション全体の状態管理
+│   │   ├── lib/
+│   │   │   ├── mesh.ts              # RTCPeerConnection メッシュ
+│   │   │   ├── signaling.ts         # WebSocket クライアント
+│   │   │   └── config.ts            # /api/config と URL 解決
+│   │   ├── types.ts                 # サーバーと共有する型
+│   │   ├── App.tsx
+│   │   └── styles.css
+│   ├── package.json
+│   └── vite.config.ts
+├── server/                          # Go シグナリングサーバー (自前ホスト用)
 │   ├── cmd/server/
 │   │   ├── main.go                  # HTTP / WS / 静的配信 / graceful shutdown
 │   │   └── main_test.go             # ハンドラのスモークテスト
@@ -118,21 +139,8 @@ PeerTalk/
 │   │       └── integration_test.go  # 入退室・中継・チャット・定員の結合テスト
 │   ├── go.mod
 │   └── go.sum
-├── web/                             # React + TypeScript (Vite)
-│   ├── src/
-│   │   ├── components/              # Lobby / Room / VideoTile / ChatPanel / ControlBar
-│   │   ├── hooks/usePeerTalk.ts     # セッション全体の状態管理
-│   │   ├── lib/
-│   │   │   ├── mesh.ts              # RTCPeerConnection メッシュ
-│   │   │   ├── signaling.ts         # WebSocket クライアント
-│   │   │   └── config.ts            # /api/config と URL 解決
-│   │   ├── types.ts                 # サーバーと共有する型
-│   │   ├── App.tsx
-│   │   └── styles.css
-│   ├── package.json
-│   └── vite.config.ts
 ├── docs/protocol.md                 # WebSocket / WebRTC プロトコル仕様
-├── .github/workflows/pages.yml      # GitHub Pages デプロイ
+├── .github/workflows/pages.yml      # GitHub Pages デプロイ (任意)
 ├── Dockerfile
 ├── docker-compose.yml
 ├── .env.example
@@ -150,7 +158,10 @@ PeerTalk/
 - カメラ / マイク (なくても「カメラ OFF」で参加可能)
 - `localhost` または HTTPS (ブラウザの `getUserMedia` の要件)
 
-### 4.1 サーバーを起動
+VPS を用意せず公開する場合は **8.1 Cloudflare Workers** だけで完結します。
+以下の 4.1〜4.3 はローカル開発 / 自前ホスト用です。
+
+### 4.1 Go サーバーを起動 (自前ホスト / 開発)
 
 ```bash
 cp .env.example .env          # 任意で編集
@@ -233,6 +244,21 @@ TURN を使う場合は `STUN_URLS` に `turn:...` を含め、
 > 本番では固定パスワードではなく、期限付きの一時資格情報 (TURN REST API) を
 > 発行する実装を推奨します。
 
+### Cloudflare Workers の設定
+
+Workers 版では `PORT` / `ALLOWED_ORIGINS` / `STATIC_DIR` は使いません。
+必要な値だけ `web/wrangler.toml` に追加します。
+
+```toml
+[vars]
+MAX_PEERS_PER_ROOM = "6"
+STUN_URLS = "stun:stun.l.google.com:19302"
+# TURN_USERNAME = "peertalk"
+# TURN_PASSWORD = "change-me"
+```
+
+シークレットは `npx wrangler secret put TURN_PASSWORD` でも設定できます。
+
 ---
 
 ## 6. テスト
@@ -290,35 +316,72 @@ coturn は `3478/udp` と UDP リレーポート `49160-49200` を使用しま�
 
 ---
 
-## 8. GitHub Pages でフロントエンドを公開
+## 8. デプロイ
+
+### 8.1 Cloudflare Workers (推奨 / VPS 不要)
+
+フロントエンドとシグナリングを 1 つの Worker として公開します。`/ws` は会議室ごとの
+Durable Object にルーティングされ、SDP / ICE / チャット / 在室状態だけを中継します。
+音声・映像はブラウザ間の P2P のままで、Cloudflare を通りません。
+
+必要なものは Cloudflare アカウントだけです (無料枠で動作)。
+
+```bash
+cd web
+npm install
+npx wrangler login     # 初回のみ
+npm run deploy
+```
+
+- 初回は `web/wrangler.toml` の `name` を自分の Worker 名に変更してください。
+- デプロイ後の URL は `https://<name>.<subdomain>.workers.dev` です。
+- 現在のデモ: <https://peertalk.nknk.workers.dev>
+
+`MAX_PEERS_PER_ROOM` / `STUN_URLS` / `TURN_USERNAME` / `TURN_PASSWORD` は
+`wrangler.toml` の `[vars]` か Cloudflare ダッシュボードで設定できます。
+
+CI からデプロイする場合は `CLOUDFLARE_API_TOKEN` (Workers Scripts: Edit、
+Durable Objects: Edit) と `CLOUDFLARE_ACCOUNT_ID` を Secrets に置き、
+`cd web && npx wrangler deploy` を実行してください。
+
+#### 仕組み
+
+- `worker/index.ts` が `/ws?room=<ID>` を `ROOMS.idFromName(room)` の
+  Durable Object へ転送します。
+- DO は WebSocket の attachment に参加者状態を保存するため、
+  アイドル時の hibernation 後も在室者を復元できます。
+- プロトコルは Go 版と同一です。`VITE_SIGNALING_URL` を省略すると
+  同一オリジンの `/ws` に接続します。
+
+### 8.2 GitHub Pages にフロントだけ置く (任意)
 
 このリポジトリには `.github/workflows/pages.yml` が含まれています。
 `main` へ push すると `web/` をビルドして GitHub Pages へデプロイします。
+バックエンドは 8.1 の Worker などを別途用意してください。
 
-### 8.1 Pages を有効化
+#### Pages を有効化
 
 リポジトリの **Settings → Pages → Build and deployment → Source** を
 **GitHub Actions** に設定します。
 
-### 8.2 バックエンド URL を設定
+#### バックエンド URL を設定
 
 **Settings → Secrets and variables → Actions → Variables** に以下を追加します。
 
 | 変数 | 例 | 必須 |
 | --- | --- | --- |
-| `VITE_SIGNALING_URL` | `wss://peertalk.example.com/ws` | 推奨 |
-| `VITE_API_BASE_URL` | `https://peertalk.example.com` | 任意 |
+| `VITE_SIGNALING_URL` | `wss://peertalk.nknk.workers.dev/ws` | 推奨 |
+| `VITE_API_BASE_URL` | `https://peertalk.nknk.workers.dev` | 任意 |
 
 - `VITE_SIGNALING_URL` を省略した場合、Pages 上では `wss://<公開ホスト>/ws` に
   接続しようとするため、別ホストのバックエンドへ繋ぐ場合は必ず設定してください。
-- バックエンド側の `ALLOWED_ORIGINS` に公開オリジンを追加してください
-  (パスは含めません)。このリポジトリはカスタムドメインを使用しており、
-  現在の公開 URL は `https://amula.me/PeerTalk/` のため
-  `https://amula.me` を許可します。
+- Go バックエンドを使う場合のみ、`ALLOWED_ORIGINS` に公開オリジンを追加します
+  (パスは含めません)。Cloudflare Workers 版は `/api/config` に CORS ヘッダーを
+  付けて返すため、追加設定は不要です。
 - Pages は HTTPS なので、バックエンドも **WSS / HTTPS** が必要です
   (混在コンテンツはブロックされます)。
 
-### 8.3 base パス
+#### base パス
 
 プロジェクトページ (`https://<user>.github.io/PeerTalk/`、カスタムドメイン設定時は
 `https://amula.me/PeerTalk/`) では、ビルド時に `VITE_BASE=/PeerTalk/` が自動で設定されます
@@ -331,10 +394,10 @@ cd web
 VITE_BASE=/PeerTalk/ npm run build
 ```
 
-### 8.4 バックエンドの配置先
+### 8.3 セルフホスト (Go / Docker / Fly.io)
 
-シグナリングサーバーは WebSocket を待ち受けるだけでよいため、
-UDP ポートを公開できる VPS や Fly.io などに置けます。
+Go サーバーは WebSocket を待ち受けるだけでよいため、VPS や Fly.io に置けます。
+Docker は [7. Docker](#7-docker) を参照してください。
 Pages から接続する場合は TLS 終端 (Caddy / nginx / クラウド LB) の後ろに置いてください。
 
 ---
@@ -343,9 +406,10 @@ Pages から接続する場合は TLS 終端 (Caddy / nginx / クラウド LB) �
 
 - **認証・認可はありません。** 会議室 ID を知っていれば誰でも参加できます。
   公開デモ以外では、入室トークン (JWT など) と会議室ごとの ACL を追加してください。
-- 会議室はインメモリです。サーバー再起動で消えます。
+- 会議室の状態は Durable Object / Go プロセスのメモリ上にあります。
+  参加者がいなくなると破棄され、Go サーバーの再起動でも消えます。
 - チャットは保存されません。
-- `ALLOWED_ORIGINS=*` は開発時のみ使用してください。
+- `ALLOWED_ORIGINS=*` は Go サーバーの開発時のみ使用してください。
 - 会議室 ID はクライアントが生成する推測されにくい文字列です
   (`calm-otter-4821` 形式)。招待リンクの共有範囲に注意してください。
 - 画面共有はカメラ映像の差し替えです。カメラと画面の同時配信はできません。
@@ -360,7 +424,7 @@ Pages から接続する場合は TLS 終端 (Caddy / nginx / クラウド LB) �
 | --- | --- |
 | 1 | ✅ シグナリングサーバー (P2P メッシュ) |
 | 2 | ✅ React フロントエンド (入室 / ビデオ / ミュート / 画面共有 / チャット) |
-| 3 | ✅ Docker / GitHub Pages |
+| 3 | ✅ Cloudflare Workers / Docker / GitHub Pages |
 | 4 | AI 議事録: 会議音声を録音 → Whisper 文字起こし → 要約 |
 
 ### AI 議事録の設計メモ

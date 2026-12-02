@@ -53,7 +53,6 @@ export interface UsePeerTalk {
   messages: ChatEntry[];
   error: string | null;
   config: AppConfig;
-  signalingUrl: string;
   join(options: JoinOptions): Promise<void>;
   leave(): void;
   toggleMic(): void;
@@ -89,8 +88,6 @@ export function usePeerTalk(): UsePeerTalk {
   const busyRef = useRef(false);
   const intentionalCloseRef = useRef(false);
   const joinTimerRef = useRef<number | null>(null);
-
-  const signalingUrl = getSignalingUrl();
 
   const clearJoinTimer = useCallback(() => {
     if (joinTimerRef.current !== null) {
@@ -360,7 +357,7 @@ export function usePeerTalk(): UsePeerTalk {
         configRef.current = loaded;
         setConfig(loaded);
 
-        const signaling = new SignalingClient(signalingUrl, {
+        const signaling = new SignalingClient(getSignalingUrl(room), {
           onMessage: handleMessage,
           onClose: handleDisconnect,
         });
@@ -410,7 +407,7 @@ export function usePeerTalk(): UsePeerTalk {
         busyRef.current = false;
       }
     },
-    [phase, signalingUrl, handleMessage, handleDisconnect, setErrorSafe, stopMedia, clearJoinTimer],
+    [phase, handleMessage, handleDisconnect, setErrorSafe, stopMedia, clearJoinTimer],
   );
 
   const leave = useCallback(() => {
@@ -549,7 +546,6 @@ export function usePeerTalk(): UsePeerTalk {
     messages,
     error,
     config,
-    signalingUrl,
     join,
     leave,
     toggleMic,

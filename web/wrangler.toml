@@ -1,0 +1,22 @@
+name = "peertalk"
+main = "worker/index.ts"
+compatibility_date = "2026-11-27"
+workers_dev = true
+
+# Serve the Vite build from the same origin as the signaling endpoint.
+# The Worker runs first so /ws and /api/config always reach the signaling code;
+# everything else falls through to the static assets.
+[assets]
+directory = "./dist"
+binding = "ASSETS"
+run_worker_first = true
+not_found_handling = "single-page-application"
+
+# One Durable Object per room. It only relays SDP/ICE, chat, and presence.
+[[durable_objects.bindings]]
+name = "ROOMS"
+class_name = "Room"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["Room"]

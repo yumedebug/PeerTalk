@@ -23,24 +23,36 @@ function trimTrailingSlash(value: string): string {
   return value.replace(/\/+$/, "");
 }
 
-export function getSignalingUrl(): string {
+export function getSignalingUrl(room?: string): string {
+  let base: string;
+
   const explicit = import.meta.env.VITE_SIGNALING_URL?.trim();
   if (explicit) {
-    return explicit;
+    base = explicit;
+  } else {
+    const apiBase = import.meta.env.VITE_API_BASE_URL?.trim();
+    if (apiBase) {
+      const url = new URL(apiBase);
+      url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
+      url.pathname = "/ws";
+      url.search = "";
+      url.hash = "";
+      base = url.toString();
+    } else {
+      const protocol = window.location.protocol === "https:" ? "wss:" : "ws:";
+      base = `${protocol}//${window.location.host}/ws`;
+    }
   }
 
-  const apiBase = import.meta.env.VITE_API_BASE_URL?.trim();
-  if (apiBase) {
-    const url = new URL(apiBase);
-    url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
-    url.pathname = "/ws";
-    url.search = "";
-    url.hash = "";
-    return url.toString();
+  if (room) {
+    // Cloudflare Workers など、WebSocket の URL から部屋を特定する
+    // シグナリング実装向けのヒント。Go サーバーは無視します。
+    const url = new URL(base);
+    url.searchParams.set("room", room);
+    base = url.toString();
   }
 
-  const protocol = window.location.protocol === "https:" ? "wss:" : "ws:";
-  return `${protocol}//${window.location.host}/ws`;
+  return base;
 }
 
 export function getApiBase(): string {
