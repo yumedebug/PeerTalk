@@ -31,6 +31,7 @@ interface SocketAttachment {
   mic: boolean;
   cam: boolean;
   sharing: boolean;
+  hand: boolean;
   rateStart: number;
   rateCount: number;
 }
@@ -41,6 +42,7 @@ interface PeerInfo {
   mic: boolean;
   cam: boolean;
   sharing: boolean;
+  hand: boolean;
 }
 
 const ROOM_RE = /^[A-Za-z0-9_-]{1,64}$/;
@@ -48,6 +50,18 @@ const MAX_MESSAGE_BYTES = 64 * 1024;
 const CHAT_MAX_LENGTH = 2000;
 const RATE_WINDOW_MS = 10_000;
 const RATE_MAX = 300;
+
+// 許可するリアクション。Go 版 (server/internal/signaling/messages.go) と揃えること。
+const ALLOWED_REACTIONS = new Set([
+  "👍",
+  "🎉",
+  "👏",
+  "❤️",
+  "😂",
+  "😮",
+  "🙌",
+  "🔥",
+]);
 
 function jsonResponse(value: unknown, status = 200): Response {
   return new Response(JSON.stringify(value), {
@@ -161,6 +175,7 @@ export class Room {
       mic: true,
       cam: true,
       sharing: false,
+      hand: false,
       rateStart: Date.now(),
       rateCount: 0,
     } satisfies SocketAttachment);
@@ -214,6 +229,9 @@ export class Room {
         return;
       case "chat":
         this.handleChat(ws, attachment, data);
+        return;
+      case "reaction":
+        this.handleReaction(ws, attachment, data);
         return;
       case "state":
         this.handleState(ws, attachment, data);
@@ -274,6 +292,7 @@ export class Room {
     attachment.cam = typeof data.cam === "boolean" ? data.cam : true;
     attachment.sharing =
       typeof data.sharing === "boolean" ? data.sharing : false;
+    attachment.hand = typeof data.hand === "boolean" ? data.hand : false;
     ws.serializeAttachment(attachment);
 
     const self = this.peerInfo(attachment);
@@ -389,6 +408,30 @@ export class Room {
     });
   }
 
+  private handleReaction(
+    ws: WebSocket,
+    attachment: SocketAttachment,
+    data: Record<string, unknown>,
+  ): void {
+    const emoji = typeof data.emoji === "string" ? data.emoji.trim() : "";
+    if (!emoji) return;
+    if (!ALLOWED_REACTIONS.has(emoji)) {
+      sendError(ws, "unsupported reaction");
+      return;
+    }
+
+    // チャットと同じく送信者にもエコーし、全員の画面に表示する。
+    this.broadcast({
+      type: "reaction",
+      reaction: {
+        from: attachment.peerId,
+        fromName: attachment.name,
+        emoji,
+        sentAt: Date.now(),
+      },
+    });
+  }
+
   private handleState(
     ws: WebSocket,
     attachment: SocketAttachment,
@@ -397,6 +440,7 @@ export class Room {
     if (typeof data.mic === "boolean") attachment.mic = data.mic;
     if (typeof data.cam === "boolean") attachment.cam = data.cam;
     if (typeof data.sharing === "boolean") attachment.sharing = data.sharing;
+    if (typeof data.hand === "boolean") attachment.hand = data.hand;
     ws.serializeAttachment(attachment);
 
     this.broadcast({ type: "peer-state", peer: this.peerInfo(attachment) }, ws);
@@ -440,6 +484,7 @@ export class Room {
       mic: attachment.mic,
       cam: attachment.cam,
       sharing: attachment.sharing,
+      hand: attachment.hand,
     };
   }
 

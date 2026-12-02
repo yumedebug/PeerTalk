@@ -59,6 +59,7 @@ type testClient struct {
 	peerLeftCh   chan string
 	peerStateCh  chan *PeerInfo
 	chatCh       chan *ChatEvent
+	reactionCh   chan *ReactionEvent
 	offerCh      chan Outbound
 	answerCh     chan Outbound
 	iceCh        chan Outbound
@@ -82,6 +83,7 @@ func newTestClient(t *testing.T, ts *httptest.Server, room, name string) *testCl
 		peerLeftCh:   make(chan string, 8),
 		peerStateCh:  make(chan *PeerInfo, 8),
 		chatCh:       make(chan *ChatEvent, 16),
+		reactionCh:   make(chan *ReactionEvent, 16),
 		offerCh:      make(chan Outbound, 8),
 		answerCh:     make(chan Outbound, 8),
 		iceCh:        make(chan Outbound, 8),
@@ -150,6 +152,10 @@ func (c *testClient) readLoop() {
 		case TypeChat:
 			if msg.Chat != nil {
 				c.chatCh <- msg.Chat
+			}
+		case TypeReaction:
+			if msg.Reaction != nil {
+				c.reactionCh <- msg.Reaction
 			}
 		case TypeOffer:
 			c.offerCh <- msg
@@ -231,16 +237,44 @@ func TestJoinPresenceChatAndLeave(t *testing.T) {
 	}
 
 	// 状態更新は送信者以外へ配信される。
-	if err := alice.send(Inbound{Type: TypeState, Mic: boolPtr(false)}); err != nil {
+	if err := alice.send(Inbound{
+		Type: TypeState,
+		Mic:  boolPtr(false),
+		Hand: boolPtr(true),
+	}); err != nil {
 		t.Fatalf("send state: %v", err)
 	}
 	select {
 	case info := <-bob.peerStateCh:
-		if info.ID != alice.id || info.Mic {
+		if info.ID != alice.id || info.Mic || !info.Hand {
 			t.Errorf("unexpected peer-state: %+v", info)
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("timed out waiting for peer-state")
+	}
+
+	// リアクションは送信者を含む全員へエコーされる。
+	if err := alice.send(Inbound{Type: TypeReaction, Emoji: "👍"}); err != nil {
+		t.Fatalf("send reaction: %v", err)
+	}
+	for name, c := range map[string]*testClient{"alice": alice, "bob": bob} {
+		select {
+		case reaction := <-c.reactionCh:
+			if reaction.From != alice.id || reaction.FromName != "alice" ||
+				reaction.Emoji != "👍" {
+				t.Errorf("%s: unexpected reaction: %+v", name, reaction)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatalf("%s: timed out waiting for reaction", name)
+		}
+	}
+
+	// 許可リスト外のリアクションは拒否される。
+	if err := alice.send(Inbound{Type: TypeReaction, Emoji: "🚀"}); err != nil {
+		t.Fatalf("send unsupported reaction: %v", err)
+	}
+	if msg := alice.waitError(t); !strings.Contains(msg, "unsupported reaction") {
+		t.Errorf("unexpected error for unsupported reaction: %q", msg)
 	}
 
 	// 切断すると peer-left が届く。

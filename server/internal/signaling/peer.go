@@ -31,6 +31,7 @@ type Peer struct {
 	mic     bool
 	cam     bool
 	sharing bool
+	hand    bool
 }
 
 func newPeer(id, name string, transport Transport) *Peer {
@@ -74,12 +75,13 @@ func (p *Peer) info() PeerInfo {
 		Mic:     p.mic,
 		Cam:     p.cam,
 		Sharing: p.sharing,
+		Hand:    p.hand,
 	}
 }
 
-// SetState はミュート・カメラ・画面共有の状態を更新し、更新後の情報を返します。
+// SetState はミュート・カメラ・画面共有・挙手の状態を更新し、更新後の情報を返します。
 // nil のフィールドは変更しません。
-func (p *Peer) SetState(mic, cam, sharing *bool) PeerInfo {
+func (p *Peer) SetState(mic, cam, sharing, hand *bool) PeerInfo {
 	p.mu.Lock()
 	if mic != nil {
 		p.mic = *mic
@@ -90,7 +92,17 @@ func (p *Peer) SetState(mic, cam, sharing *bool) PeerInfo {
 	if sharing != nil {
 		p.sharing = *sharing
 	}
-	info := PeerInfo{ID: p.ID, Name: p.Name, Mic: p.mic, Cam: p.cam, Sharing: p.sharing}
+	if hand != nil {
+		p.hand = *hand
+	}
+	info := PeerInfo{
+		ID:      p.ID,
+		Name:    p.Name,
+		Mic:     p.mic,
+		Cam:     p.cam,
+		Sharing: p.sharing,
+		Hand:    p.hand,
+	}
 	p.mu.Unlock()
 	return info
 }

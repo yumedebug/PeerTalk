@@ -6,6 +6,8 @@ export interface PeerInfo {
   mic: boolean;
   cam: boolean;
   sharing: boolean;
+  /** 挙手中かどうか。 */
+  hand: boolean;
 }
 
 /** RTCIceCandidate.toJSON() / RTCIceCandidateInit と互換の JSON。 */
@@ -34,6 +36,7 @@ export interface JoinMessage {
   mic: boolean;
   cam: boolean;
   sharing: boolean;
+  hand: boolean;
 }
 
 export interface OfferMessage {
@@ -64,6 +67,12 @@ export interface StateMessage {
   mic?: boolean;
   cam?: boolean;
   sharing?: boolean;
+  hand?: boolean;
+}
+
+export interface ReactionMessage {
+  type: "reaction";
+  emoji: string;
 }
 
 export type ClientMessage =
@@ -72,7 +81,8 @@ export type ClientMessage =
   | AnswerMessage
   | IceMessage
   | ChatMessage
-  | StateMessage;
+  | StateMessage
+  | ReactionMessage;
 
 // ---------------------------------------------------------------------------
 // サーバー → クライアント
@@ -126,6 +136,18 @@ export interface ServerChatMessage {
   chat: ChatEvent;
 }
 
+export interface ReactionEvent {
+  from: string;
+  fromName: string;
+  emoji: string;
+  sentAt: number;
+}
+
+export interface ServerReactionMessage {
+  type: "reaction";
+  reaction: ReactionEvent;
+}
+
 export interface ServerErrorMessage {
   type: "error";
   message: string;
@@ -140,4 +162,5 @@ export type ServerMessage =
   | ServerAnswerMessage
   | ServerIceMessage
   | ServerChatMessage
+  | ServerReactionMessage
   | ServerErrorMessage;

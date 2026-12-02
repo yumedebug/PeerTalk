@@ -13,7 +13,8 @@ const (
 	TypeAnswer     = "answer"      // client -> server -> client: SDP answer
 	TypeICE        = "ice"         // client -> server -> client: ICE candidate
 	TypeChat       = "chat"        // 双方向: チャット
-	TypeState      = "state"       // client -> server: ミュート等の状態更新
+	TypeReaction   = "reaction"    // 双方向: リアクション (絵文字)
+	TypeState      = "state"       // client -> server: ミュート・挙手等の状態更新
 	TypePeerJoined = "peer-joined" // server -> client: 参加者追加
 	TypePeerLeft   = "peer-left"   // server -> client: 参加者退出
 	TypePeerState  = "peer-state"  // server -> client: 参加者状態更新
@@ -30,6 +31,7 @@ type Inbound struct {
 	Mic     *bool  `json:"mic,omitempty"`
 	Cam     *bool  `json:"cam,omitempty"`
 	Sharing *bool  `json:"sharing,omitempty"`
+	Hand    *bool  `json:"hand,omitempty"`
 
 	// offer / answer / ice の宛先 peer ID
 	To string `json:"to,omitempty"`
@@ -42,6 +44,9 @@ type Inbound struct {
 
 	// chat
 	Text string `json:"text,omitempty"`
+
+	// reaction
+	Emoji string `json:"emoji,omitempty"`
 }
 
 // Outbound はサーバーから送信するメッセージです。
@@ -59,10 +64,11 @@ type Outbound struct {
 	From     string `json:"from,omitempty"`
 	FromName string `json:"fromName,omitempty"`
 
-	SDP       string        `json:"sdp,omitempty"`
-	Candidate *ICECandidate `json:"candidate,omitempty"`
-	Chat      *ChatEvent    `json:"chat,omitempty"`
-	Message   string        `json:"message,omitempty"`
+	SDP       string         `json:"sdp,omitempty"`
+	Candidate *ICECandidate  `json:"candidate,omitempty"`
+	Chat      *ChatEvent     `json:"chat,omitempty"`
+	Reaction  *ReactionEvent `json:"reaction,omitempty"`
+	Message   string         `json:"message,omitempty"`
 }
 
 // ICECandidate は RTCIceCandidateInit と互換の JSON です。
@@ -81,6 +87,7 @@ type PeerInfo struct {
 	Mic     bool   `json:"mic"`
 	Cam     bool   `json:"cam"`
 	Sharing bool   `json:"sharing"`
+	Hand    bool   `json:"hand"`
 }
 
 // ChatEvent はチャット 1 件分のイベントです。
@@ -98,4 +105,33 @@ func newChatEvent(from, fromName, text string) *ChatEvent {
 		Text:     text,
 		SentAt:   time.Now().UnixMilli(),
 	}
+}
+
+// ReactionEvent はリアクション 1 件分のイベントです。
+// チャットと違い保存せず、クライアント側で短時間だけ表示します。
+type ReactionEvent struct {
+	From     string `json:"from"`
+	FromName string `json:"fromName"`
+	Emoji    string `json:"emoji"`
+	SentAt   int64  `json:"sentAt"`
+}
+
+func newReactionEvent(from, fromName, emoji string) *ReactionEvent {
+	return &ReactionEvent{
+		From:     from,
+		FromName: fromName,
+		Emoji:    emoji,
+		SentAt:   time.Now().UnixMilli(),
+	}
+}
+
+// 許可するリアクション。Workers 版 (web/worker/index.ts) と揃えること。
+var allowedReactions = map[string]struct{}{
+	"👍": {}, "🎉": {}, "👏": {}, "❤️": {},
+	"😂": {}, "😮": {}, "🙌": {}, "🔥": {},
+}
+
+func isAllowedReaction(emoji string) bool {
+	_, ok := allowedReactions[emoji]
+	return ok
 }

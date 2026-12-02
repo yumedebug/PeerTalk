@@ -32,7 +32,8 @@ P2P メッシュ構成のため、サーバーは **SDP / ICE を解釈せず、
 | `answer` | `to`, `sdp` | 宛先参加者への SDP answer |
 | `ice` | `to`, `candidate` | 宛先参加者への ICE candidate |
 | `chat` | `text` | チャット送信 (最大 2000 文字) |
-| `state` | `mic?`, `cam?`, `sharing?` | ミュート / カメラ / 画面共有の状態更新 |
+| `reaction` | `emoji` | リアクション送信 (許可された絵文字のみ) |
+| `state` | `mic?`, `cam?`, `sharing?`, `hand?` | ミュート / カメラ / 画面共有 / 挙手の状態更新 |
 
 ### サーバー → クライアント
 
@@ -46,6 +47,7 @@ P2P メッシュ構成のため、サーバーは **SDP / ICE を解釈せず、
 | `answer` | `from`, `fromName`, `sdp` | 中継された SDP answer |
 | `ice` | `from`, `fromName`, `candidate` | 中継された ICE candidate |
 | `chat` | `chat` | チャット受信 (送信者にもエコーされる) |
+| `reaction` | `reaction` | リアクション受信 (送信者にもエコーされる) |
 | `error` | `message` | エラー通知 |
 
 ### `peer` オブジェクト
@@ -56,7 +58,8 @@ P2P メッシュ構成のため、サーバーは **SDP / ICE を解釈せず、
   "name": "Alice",
   "mic": true,
   "cam": true,
-  "sharing": false
+  "sharing": false,
+  "hand": false
 }
 ```
 
@@ -70,6 +73,20 @@ P2P メッシュ構成のため、サーバーは **SDP / ICE を解釈せず、
   "sentAt": 1764576000000
 }
 ```
+
+### `reaction` オブジェクト
+
+```json
+{
+  "from": "a1b2c3d4e5f60708",
+  "fromName": "Alice",
+  "emoji": "👍",
+  "sentAt": 1764576000000
+}
+```
+
+リアクションは保存せず、チャットと同じく送信者を含む全員へ配信されます。
+サーバーは許可リスト (`👍 🎉 👏 ❤️ 😂 😮 🙌 🔥`) 以外を拒否します。
 
 ### `candidate` オブジェクト
 
@@ -190,7 +207,7 @@ ws.send(JSON.stringify({ type: "state", sharing: true }));
 (トラックを削除しないため再ネゴシエーション不要)。
 
 ```ts
-ws.send(JSON.stringify({ type: "state", mic: false, cam: true }));
+ws.send(JSON.stringify({ type: "state", mic: false, cam: true, hand: true }));
 ```
 
 サーバーは更新後の `peer` を `peer-state` として **送信者以外** に配信します。

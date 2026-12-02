@@ -185,6 +185,8 @@ func (c *wsClient) handle(msg Inbound) {
 		c.handleICE(msg)
 	case TypeChat:
 		c.handleChat(msg)
+	case TypeReaction:
+		c.handleReaction(msg)
 	case TypeState:
 		c.handleState(msg)
 	default:
@@ -211,7 +213,7 @@ func (c *wsClient) handleJoin(msg Inbound) {
 	}
 
 	p := newPeer(newPeerID(), name, c)
-	p.SetState(msg.Mic, msg.Cam, msg.Sharing)
+	p.SetState(msg.Mic, msg.Cam, msg.Sharing, msg.Hand)
 
 	r, err := c.hub.Join(roomID, p)
 	if err != nil {
@@ -351,11 +353,33 @@ func (c *wsClient) handleChat(msg Inbound) {
 	}, "")
 }
 
+func (c *wsClient) handleReaction(msg Inbound) {
+	if c.peer == nil || c.room == nil {
+		c.sendError("join a room before sending a reaction")
+		return
+	}
+
+	emoji := strings.TrimSpace(msg.Emoji)
+	if emoji == "" {
+		return
+	}
+	if !isAllowedReaction(emoji) {
+		c.sendError("unsupported reaction")
+		return
+	}
+
+	info := c.peer.info()
+	c.room.broadcast(Outbound{
+		Type:     TypeReaction,
+		Reaction: newReactionEvent(info.ID, info.Name, emoji),
+	}, "")
+}
+
 func (c *wsClient) handleState(msg Inbound) {
 	if c.peer == nil || c.room == nil {
 		return
 	}
-	info := c.peer.SetState(msg.Mic, msg.Cam, msg.Sharing)
+	info := c.peer.SetState(msg.Mic, msg.Cam, msg.Sharing, msg.Hand)
 	c.room.broadcast(Outbound{Type: TypePeerState, Peer: &info}, c.peer.ID)
 }
 
