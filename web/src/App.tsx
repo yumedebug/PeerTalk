@@ -1,18 +1,35 @@
-import { useEffect, useMemo } from "react";
+import { useEffect, useMemo, useState } from "react";
 
 import { Lobby } from "./components/Lobby";
 import { CloseIcon } from "./components/Icons";
+import { LegalPage } from "./components/LegalPage";
 import { Room } from "./components/Room";
 import { usePeerTalk } from "./hooks/usePeerTalk";
+import { currentRoute, navigate, type Route } from "./lib/routing";
 
 export default function App() {
   const session = usePeerTalk();
+  const [route, setRoute] = useState<Route>(() => currentRoute());
   const initialRoom = useMemo(
     () => new URLSearchParams(window.location.search).get("room") ?? "",
     [],
   );
 
+  useEffect(() => {
+    const onPopState = () => setRoute(currentRoute());
+    window.addEventListener("popstate", onPopState);
+    return () => window.removeEventListener("popstate", onPopState);
+  }, []);
+
   const inRoom = session.phase === "in-room";
+
+  if (route !== "home") {
+    return (
+      <div className="app app-legal">
+        <LegalPage route={route} onNavigate={navigate} />
+      </div>
+    );
+  }
 
   return (
     <div className={`app${inRoom ? " app-room" : ""}`}>
@@ -23,9 +40,12 @@ export default function App() {
           joining={session.phase === "joining"}
           config={session.config}
           initialRoom={initialRoom}
+          previewStream={session.previewStream}
+          onPreparePreview={() => void session.preparePreview()}
           onJoin={(options) => {
             void session.join(options);
           }}
+          onNavigate={navigate}
         />
       )}
       {session.error && (

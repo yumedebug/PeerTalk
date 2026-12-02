@@ -1,33 +1,31 @@
 import { useEffect, useRef, useState } from "react";
 
-import { LAYOUT_OPTIONS, type LayoutMode } from "../lib/layout";
+import { REACTIONS } from "../lib/reactions";
 import {
   CameraIcon,
   CameraOffIcon,
   ChatIcon,
-  CheckIcon,
-  GridIcon,
-  LayoutIcon,
+  HandIcon,
   LeaveIcon,
   MicIcon,
   MicOffIcon,
+  ReactionIcon,
   ScreenShareIcon,
-  SidebarIcon,
-  SpotlightIcon,
 } from "./Icons";
 
 export interface ControlBarProps {
   micOn: boolean;
   camOn: boolean;
   sharing: boolean;
+  hand: boolean;
   chatOpen: boolean;
   unread: number;
-  layout: LayoutMode;
   onToggleMic(): void;
   onToggleCam(): void;
   onToggleShare(): void;
+  onToggleHand(): void;
   onToggleChat(): void;
-  onLayoutChange(layout: LayoutMode): void;
+  onSendReaction(emoji: string): void;
   onLeave(): void;
 }
 
@@ -35,28 +33,29 @@ export function ControlBar({
   micOn,
   camOn,
   sharing,
+  hand,
   chatOpen,
   unread,
-  layout,
   onToggleMic,
   onToggleCam,
   onToggleShare,
+  onToggleHand,
   onToggleChat,
-  onLayoutChange,
+  onSendReaction,
   onLeave,
 }: ControlBarProps) {
-  const [layoutOpen, setLayoutOpen] = useState(false);
-  const layoutRef = useRef<HTMLDivElement | null>(null);
+  const [reactionsOpen, setReactionsOpen] = useState(false);
+  const reactionRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
-    if (!layoutOpen) return;
+    if (!reactionsOpen) return;
     const onPointerDown = (event: PointerEvent) => {
-      if (!layoutRef.current?.contains(event.target as Node)) {
-        setLayoutOpen(false);
+      if (!reactionRef.current?.contains(event.target as Node)) {
+        setReactionsOpen(false);
       }
     };
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") setLayoutOpen(false);
+      if (event.key === "Escape") setReactionsOpen(false);
     };
     document.addEventListener("pointerdown", onPointerDown);
     document.addEventListener("keydown", onKeyDown);
@@ -64,133 +63,149 @@ export function ControlBar({
       document.removeEventListener("pointerdown", onPointerDown);
       document.removeEventListener("keydown", onKeyDown);
     };
-  }, [layoutOpen]);
+  }, [reactionsOpen]);
 
   return (
-    <div className="control-bar" role="toolbar" aria-label="会議コントロール">
-      <button
-        type="button"
-        className={`control${micOn ? "" : " control-off"}`}
-        onClick={onToggleMic}
-        aria-pressed={!micOn}
-        title={micOn ? "ミュート" : "ミュート解除"}
-      >
-        {micOn ? <MicIcon /> : <MicOffIcon />}
-        <span className="control-label">{micOn ? "ミュート" : "ミュート解除"}</span>
-      </button>
+    <div className="meet-controls-wrap">
+      <div className="meet-controls" role="toolbar" aria-label="会議コントロール">
+        <ControlButton
+          label={micOn ? "マイク" : "ミュート中"}
+          tooltip={micOn ? "マイクをオフにする" : "マイクをオンにする"}
+          off={!micOn}
+          onClick={onToggleMic}
+        >
+          {micOn ? <MicIcon /> : <MicOffIcon />}
+        </ControlButton>
 
-      <button
-        type="button"
-        className={`control${!sharing && !camOn ? " control-off" : ""}`}
-        onClick={onToggleCam}
-        disabled={sharing}
-        aria-pressed={!camOn}
-        title={
-          sharing
-            ? "画面共有中はカメラを切り替えられません"
-            : camOn
-              ? "カメラを停止"
-              : "カメラを開始"
-        }
-      >
-        {camOn || sharing ? <CameraIcon /> : <CameraOffIcon />}
-        <span className="control-label">
-          {sharing ? "共有中" : camOn ? "カメラ" : "カメラ OFF"}
-        </span>
-      </button>
+        <ControlButton
+          label={sharing ? "共有中" : camOn ? "カメラ" : "カメラ OFF"}
+          tooltip={
+            sharing
+              ? "画面共有中はカメラを切り替えられません"
+              : camOn
+                ? "カメラをオフにする"
+                : "カメラをオンにする"
+          }
+          off={!camOn && !sharing}
+          active={sharing}
+          disabled={sharing}
+          onClick={onToggleCam}
+        >
+          {camOn || sharing ? <CameraIcon /> : <CameraOffIcon />}
+        </ControlButton>
 
-      <button
-        type="button"
-        className={`control${sharing ? " control-active" : ""}`}
-        onClick={onToggleShare}
-        aria-pressed={sharing}
-        title={sharing ? "画面共有を停止" : "画面を共有"}
-      >
-        <ScreenShareIcon />
-        <span className="control-label">{sharing ? "共有を停止" : "画面共有"}</span>
-      </button>
+        <ControlButton
+          label={sharing ? "停止" : "画面共有"}
+          tooltip={sharing ? "画面共有を停止" : "画面を共有"}
+          active={sharing}
+          onClick={onToggleShare}
+        >
+          <ScreenShareIcon />
+        </ControlButton>
 
-      <button
-        type="button"
-        className={`control${chatOpen ? " control-active" : ""}`}
-        onClick={onToggleChat}
-        aria-pressed={chatOpen}
-        title="チャット"
-      >
-        <ChatIcon />
-        {unread > 0 && !chatOpen && <span className="control-badge">{unread}</span>}
-        <span className="control-label">チャット</span>
-      </button>
+        <div className="meet-control-reaction" ref={reactionRef}>
+          <ControlButton
+            label="リアクション"
+            tooltip="リアクションを送る"
+            active={reactionsOpen}
+            onClick={() => setReactionsOpen((open) => !open)}
+          >
+            <ReactionIcon />
+          </ControlButton>
+          {reactionsOpen && (
+            <div className="reaction-picker" role="menu" aria-label="リアクション">
+              {REACTIONS.map((emoji) => (
+                <button
+                  key={emoji}
+                  type="button"
+                  role="menuitem"
+                  className="reaction-option"
+                  onClick={() => {
+                    onSendReaction(emoji);
+                    setReactionsOpen(false);
+                  }}
+                  title={`${emoji} を送る`}
+                >
+                  {emoji}
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
 
-      <div className="control-layout" ref={layoutRef}>
+        <ControlButton
+          label={hand ? "手を下げる" : "挙手"}
+          tooltip={hand ? "挙手を取り消す" : "挙手する"}
+          active={hand}
+          onClick={onToggleHand}
+        >
+          <HandIcon />
+        </ControlButton>
+
+        <ControlButton
+          label="チャット"
+          tooltip="チャットを開く"
+          active={chatOpen}
+          onClick={onToggleChat}
+          badge={unread > 0 && !chatOpen ? unread : undefined}
+        >
+          <ChatIcon />
+        </ControlButton>
+
         <button
           type="button"
-          className={`control${layoutOpen ? " control-active" : ""}`}
-          onClick={() => setLayoutOpen((open) => !open)}
-          aria-haspopup="menu"
-          aria-expanded={layoutOpen}
-          title="レイアウト"
+          className="meet-leave"
+          onClick={onLeave}
+          title="会議から退出"
+          aria-label="会議から退出"
         >
-          <LayoutIcon />
-          <span className="control-label">レイアウト</span>
+          <LeaveIcon size={20} />
+          <span>退出</span>
         </button>
-        {layoutOpen && (
-          <div className="layout-menu" role="menu" aria-label="レイアウト">
-            <p className="layout-menu-title">レイアウト</p>
-            {LAYOUT_OPTIONS.map((option) => (
-              <button
-                key={option.id}
-                type="button"
-                role="menuitemradio"
-                aria-checked={layout === option.id}
-                className={`layout-option${layout === option.id ? " is-active" : ""}`}
-                onClick={() => {
-                  onLayoutChange(option.id);
-                  setLayoutOpen(false);
-                }}
-              >
-                <span className="layout-option-icon">
-                  <LayoutOptionIcon mode={option.id} />
-                </span>
-                <span className="layout-option-text">
-                  <span className="layout-option-label">{option.label}</span>
-                  <span className="layout-option-desc">{option.description}</span>
-                </span>
-                {layout === option.id && (
-                  <span className="layout-option-check">
-                    <CheckIcon size={16} />
-                  </span>
-                )}
-              </button>
-            ))}
-          </div>
-        )}
       </div>
-
-      <div className="control-spacer" />
-
-      <button
-        type="button"
-        className="control control-danger"
-        onClick={onLeave}
-        title="退出"
-      >
-        <LeaveIcon />
-        <span className="control-label">退出</span>
-      </button>
     </div>
   );
 }
 
-function LayoutOptionIcon({ mode }: { mode: LayoutMode }) {
-  switch (mode) {
-    case "tile":
-      return <GridIcon size={19} />;
-    case "spotlight":
-      return <SpotlightIcon size={19} />;
-    case "sidebar":
-      return <SidebarIcon size={19} />;
-    default:
-      return <LayoutIcon size={19} />;
-  }
+interface ControlButtonProps {
+  label: string;
+  tooltip: string;
+  off?: boolean;
+  active?: boolean;
+  disabled?: boolean;
+  badge?: number;
+  onClick(): void;
+  children: React.ReactNode;
+}
+
+function ControlButton({
+  label,
+  tooltip,
+  off = false,
+  active = false,
+  disabled = false,
+  badge,
+  onClick,
+  children,
+}: ControlButtonProps) {
+  return (
+    <button
+      type="button"
+      className={`meet-control${off ? " is-off" : ""}${
+        active ? " is-active" : ""
+      }`}
+      onClick={onClick}
+      disabled={disabled}
+      title={tooltip}
+      aria-label={tooltip}
+      aria-pressed={active}
+      data-tooltip={tooltip}
+    >
+      <span className="meet-control-icon">
+        {children}
+        {badge !== undefined && <span className="meet-control-badge">{badge}</span>}
+      </span>
+      <span className="meet-control-label">{label}</span>
+    </button>
+  );
 }

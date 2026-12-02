@@ -211,3 +211,35 @@ export function SidebarIcon(props: IconProps) {
     </Svg>
   );
 }
+
+export function HandIcon(props: IconProps) {
+  return (
+    <Svg {...props}>
+      <path d="M8 11V5.5a1.5 1.5 0 0 1 3 0V11" />
+      <path d="M11 10V4.5a1.5 1.5 0 0 1 3 0V11" />
+      <path d="M14 10.5V5.8a1.5 1.5 0 0 1 3 0V13" />
+      <path d="M8 10.5 6.7 9.2a1.6 1.6 0 0 0-2.3 2.3L9 19a5 5 0 0 0 4 2h1a4 4 0 0 0 4-4v-4" />
+    </Svg>
+  );
+}
+
+export function ReactionIcon(props: IconProps) {
+  return (
+    <Svg {...props}>
+      <circle cx="12" cy="12" r="9" />
+      <path d="M8.5 14.5a4.2 4.2 0 0 0 7 0" />
+      <path d="M9 9.5h.01" />
+      <path d="M15 9.5h.01" />
+    </Svg>
+  );
+}
+
+export function InfoIcon(props: IconProps) {
+  return (
+    <Svg {...props}>
+      <circle cx="12" cy="12" r="9" />
+      <path d="M12 11v5" />
+      <path d="M12 7.5h.01" />
+    </Svg>
+  );
+}

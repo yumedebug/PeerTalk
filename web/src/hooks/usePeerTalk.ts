@@ -11,6 +11,7 @@ import { SignalingClient } from "../lib/signaling";
 import type {
   ClientMessage,
   PeerInfo,
+  ReactionEvent,
   ServerMessage,
 } from "../types";
 
@@ -22,6 +23,10 @@ export interface ChatEntry {
   fromName: string;
   text: string;
   sentAt: number;
+}
+
+export interface ReactionEntry extends ReactionEvent {
+  key: string;
 }
 
 export interface PeerView {
@@ -50,15 +55,21 @@ export interface UsePeerTalk {
   micOn: boolean;
   camOn: boolean;
   sharing: boolean;
+  hand: boolean;
   messages: ChatEntry[];
+  reactions: ReactionEntry[];
   error: string | null;
   config: AppConfig;
   join(options: JoinOptions): Promise<void>;
+  /** ロビーのカメラプレビュー用。取得済みなら再利用します。 */
+  preparePreview(): Promise<void>;
   leave(): void;
   toggleMic(): void;
   toggleCam(): void;
   toggleShare(): Promise<void>;
+  toggleHand(): void;
   sendChat(text: string): void;
+  sendReaction(emoji: string): void;
   clearError(): void;
 }
 
@@ -73,7 +84,9 @@ export function usePeerTalk(): UsePeerTalk {
   const [micOn, setMicOn] = useState(true);
   const [camOn, setCamOn] = useState(true);
   const [sharing, setSharing] = useState(false);
+  const [hand, setHand] = useState(false);
   const [messages, setMessages] = useState<ChatEntry[]>([]);
+  const [reactions, setReactions] = useState<ReactionEntry[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [config, setConfig] = useState<AppConfig>(DEFAULT_CONFIG);
 
@@ -86,6 +99,7 @@ export function usePeerTalk(): UsePeerTalk {
   const sharingRef = useRef(false);
   const camOnRef = useRef(true);
   const busyRef = useRef(false);
+  const previewBusyRef = useRef(false);
   const intentionalCloseRef = useRef(false);
   const joinTimerRef = useRef<number | null>(null);
 
@@ -131,12 +145,14 @@ export function usePeerTalk(): UsePeerTalk {
     sharingRef.current = false;
     camOnRef.current = true;
     setSharing(false);
+    setHand(false);
     setMicOn(true);
     setCamOn(true);
     setLocalStream(null);
     setPreviewStream(null);
     setPeers({});
     setMessages([]);
+    setReactions([]);
     setSelfId(null);
     setRoomId("");
     setPhase("lobby");
@@ -293,6 +309,20 @@ export function usePeerTalk(): UsePeerTalk {
           break;
         }
 
+        case "reaction": {
+          const reaction = message.reaction;
+          setReactions((previous) => [
+            ...previous.slice(-19),
+            {
+              ...reaction,
+              key: `reaction-${reaction.from}-${reaction.sentAt}-${Math.random()
+                .toString(36)
+                .slice(2, 7)}`,
+            },
+          ]);
+          break;
+        }
+
         case "error": {
           setErrorSafe(message.message);
           break;
@@ -322,6 +352,34 @@ export function usePeerTalk(): UsePeerTalk {
     };
   }, []);
 
+  /**
+   * ロビー用のプレビュー映像を用意します。
+   * ここで取得した MediaStream は入室時にそのまま再利用するため、
+   * カメラ / マイクの許可ダイアログが二重に出ることはありません。
+   */
+  const preparePreview = useCallback(async () => {
+    if (busyRef.current || previewBusyRef.current || localStreamRef.current) {
+      return;
+    }
+    previewBusyRef.current = true;
+    try {
+      const stream = await acquireMedia(true, true);
+      // 取得中に入室が始まった場合は、このストリームを使わず破棄する。
+      if (busyRef.current || phase !== "lobby") {
+        stream.getTracks().forEach((track) => track.stop());
+        return;
+      }
+      localStreamRef.current = stream;
+      setLocalStream(stream);
+      setPreviewStream(stream);
+    } catch {
+      // ロビーでは許可待ちの間だけプレースホルダーを表示する。
+      // 実際の入室時に acquireMedia が再試行する。
+    } finally {
+      previewBusyRef.current = false;
+    }
+  }, [phase]);
+
   const join = useCallback(
     async (options: JoinOptions) => {
       if (busyRef.current || phase === "in-room") return;
@@ -345,9 +403,16 @@ export function usePeerTalk(): UsePeerTalk {
 
         setSelfName(name);
 
-        const stream = await acquireMedia(options.mic, options.cam);
-        localStreamRef.current = stream;
-        setLocalStream(stream);
+        // ロビーで取得済みのストリームがあれば再利用する。
+        // カメラ / マイクを OFF で入室してもトラック自体は保持するため、
+        // 入室後にボタンで ON へ戻せる。
+        let stream = localStreamRef.current;
+        if (!stream) {
+          stream = await acquireMedia(options.mic, options.cam);
+          localStreamRef.current = stream;
+          setLocalStream(stream);
+        }
+        applyLocalMediaState(stream, options.mic, options.cam);
         setPreviewStream(stream);
         setMicOn(options.mic);
         setCamOn(options.cam);
@@ -371,6 +436,7 @@ export function usePeerTalk(): UsePeerTalk {
           mic: options.mic,
           cam: options.cam,
           sharing: false,
+          hand: false,
         });
 
         // サーバーが joined を返さない場合に備えてタイムアウトを設ける。
@@ -519,6 +585,18 @@ export function usePeerTalk(): UsePeerTalk {
     }
   }, [setErrorSafe, stopSharing]);
 
+  const toggleHand = useCallback(() => {
+    const next = !hand;
+    setHand(next);
+    signalingRef.current?.trySend({ type: "state", hand: next });
+  }, [hand]);
+
+  const sendReaction = useCallback((emoji: string) => {
+    const value = emoji.trim();
+    if (!value) return;
+    signalingRef.current?.trySend({ type: "reaction", emoji: value });
+  }, []);
+
   const sendChat = useCallback(
     (text: string) => {
       const value = text.trim();
@@ -543,17 +621,36 @@ export function usePeerTalk(): UsePeerTalk {
     micOn,
     camOn,
     sharing,
+    hand,
     messages,
+    reactions,
     error,
     config,
     join,
+    preparePreview,
     leave,
     toggleMic,
     toggleCam,
     toggleShare,
+    toggleHand,
     sendChat,
+    sendReaction,
     clearError,
   };
+}
+
+/** 取得済みストリームの有効 / 無効だけを切り替えます (再取得しない)。 */
+function applyLocalMediaState(
+  stream: MediaStream,
+  mic: boolean,
+  cam: boolean,
+): void {
+  for (const track of stream.getAudioTracks()) {
+    track.enabled = mic;
+  }
+  for (const track of stream.getVideoTracks()) {
+    track.enabled = cam;
+  }
 }
 
 async function acquireMedia(mic: boolean, cam: boolean): Promise<MediaStream> {

@@ -1,19 +1,22 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import type { UsePeerTalk } from "../hooks/usePeerTalk";
+import { useActiveSpeaker } from "../hooks/useActiveSpeaker";
 import {
   DEFAULT_LAYOUT,
   isLayoutMode,
   type LayoutMode,
 } from "../lib/layout";
-import { ChatPanel, type PanelTab } from "./ChatPanel";
+import { navigate, type Route } from "../lib/routing";
 import { ControlBar } from "./ControlBar";
 import {
   CheckIcon,
   CopyIcon,
-  LeaveIcon,
+  InfoIcon,
   UsersIcon,
+  ChatIcon,
 } from "./Icons";
+import { SidePanel, type PanelTab } from "./SidePanel";
 import { VideoTile } from "./VideoTile";
 
 const LAYOUT_STORAGE_KEY = "peertalk.layout";
@@ -26,16 +29,19 @@ interface StageParticipant {
   micOn: boolean;
   videoOn: boolean;
   sharing: boolean;
+  hand: boolean;
   isLocal: boolean;
   connectionState?: RTCPeerConnectionState;
 }
 
 export function Room({ session }: { session: UsePeerTalk }) {
-  const [panelOpen, setPanelOpen] = useState(() => window.innerWidth >= 980);
+  const [panelOpen, setPanelOpen] = useState(false);
   const [panelTab, setPanelTab] = useState<PanelTab>("chat");
   const [unread, setUnread] = useState(0);
   const [copied, setCopied] = useState(false);
   const [audioBlocked, setAudioBlocked] = useState(false);
+  const [clock, setClock] = useState(() => new Date());
+  const [now, setNow] = useState(() => Date.now());
   const [layout, setLayout] = useState<LayoutMode>(() => {
     try {
       const stored = window.localStorage.getItem(LAYOUT_STORAGE_KEY);
@@ -58,6 +64,7 @@ export function Room({ session }: { session: UsePeerTalk }) {
       micOn: session.micOn,
       videoOn: session.camOn || session.sharing,
       sharing: session.sharing,
+      hand: session.hand,
       isLocal: true,
       connectionState: "connected",
     };
@@ -72,6 +79,7 @@ export function Room({ session }: { session: UsePeerTalk }) {
         micOn: peer.info.mic,
         videoOn: peer.info.cam || peer.info.sharing,
         sharing: peer.info.sharing,
+        hand: peer.info.hand,
         isLocal: false,
         connectionState: peer.connectionState,
       }));
@@ -83,6 +91,7 @@ export function Room({ session }: { session: UsePeerTalk }) {
     session.micOn,
     session.camOn,
     session.sharing,
+    session.hand,
     session.peers,
   ]);
 
@@ -99,19 +108,39 @@ export function Room({ session }: { session: UsePeerTalk }) {
     [session.peers],
   );
 
+  const speakerSources = useMemo(
+    () =>
+      participants.map((participant) => ({
+        id: participant.id,
+        stream: participant.isLocal ? session.localStream : participant.stream,
+        muted: !participant.micOn,
+        epoch: participant.epoch,
+      })),
+    [participants, session.localStream],
+  );
+  const speaking = useActiveSpeaker(speakerSources);
+
   const pinned =
     participants.find((participant) => participant.id === pinnedId) ?? null;
   const sharer = participants.find((participant) => participant.sharing) ?? null;
 
-  // 自動は「固定 / 画面共有があればスポットライト、なければタイル」。
-  const effectiveLayout: Exclude<LayoutMode, "auto"> =
-    layout === "auto" ? (pinned || sharer ? "spotlight" : "tile") : layout;
+  // ピン留め / 画面共有があるときは Meet と同じ「大きく 1 人 + 右側に一覧」。
+  // 明示的にタイルを選んでいても、ピン留め中はフォーカス表示を優先する。
+  const resolvedLayout: Exclude<LayoutMode, "auto"> = pinned || sharer
+    ? "sidebar"
+    : layout === "auto"
+      ? "tile"
+      : layout;
 
-  const featured =
-    pinned ?? sharer ?? remoteParticipants[0] ?? participants[0] ?? null;
-  const others = featured
-    ? participants.filter((participant) => participant.id !== featured.id)
-    : participants;
+  const focusCandidate =
+    pinned ??
+    sharer ??
+    (resolvedLayout === "tile"
+      ? null
+      : remoteParticipants[0] ?? participants[0] ?? null);
+  const others = focusCandidate
+    ? participants.filter((participant) => participant.id !== focusCandidate.id)
+    : [];
 
   const inviteUrl = useMemo(() => {
     const url = new URL(window.location.href);
@@ -128,10 +157,19 @@ export function Room({ session }: { session: UsePeerTalk }) {
   }, [layout]);
 
   useEffect(() => {
+    const timer = window.setInterval(() => setClock(new Date()), 30_000);
+    return () => window.clearInterval(timer);
+  }, []);
+
+  useEffect(() => {
+    if (session.reactions.length === 0) return;
+    const timer = window.setInterval(() => setNow(Date.now()), 400);
+    return () => window.clearInterval(timer);
+  }, [session.reactions.length]);
+
+  useEffect(() => {
     if (!pinnedId || pinnedId === "local") return;
-    if (!session.peers[pinnedId]) {
-      setPinnedId(null);
-    }
+    if (!session.peers[pinnedId]) setPinnedId(null);
   }, [pinnedId, session.peers]);
 
   useEffect(() => {
@@ -145,9 +183,7 @@ export function Room({ session }: { session: UsePeerTalk }) {
 
   useEffect(() => {
     return () => {
-      if (copyTimer.current !== null) {
-        window.clearTimeout(copyTimer.current);
-      }
+      if (copyTimer.current !== null) window.clearTimeout(copyTimer.current);
     };
   }, []);
 
@@ -155,12 +191,9 @@ export function Room({ session }: { session: UsePeerTalk }) {
     try {
       await navigator.clipboard.writeText(inviteUrl);
       setCopied(true);
-      if (copyTimer.current !== null) {
-        window.clearTimeout(copyTimer.current);
-      }
+      if (copyTimer.current !== null) window.clearTimeout(copyTimer.current);
       copyTimer.current = window.setTimeout(() => setCopied(false), 2200);
     } catch {
-      // クリップボード API が使えない環境では URL を選択状態にする。
       window.prompt("招待リンクをコピーしてください", inviteUrl);
     }
   }, [inviteUrl]);
@@ -186,15 +219,9 @@ export function Room({ session }: { session: UsePeerTalk }) {
 
   const togglePin = useCallback(
     (id: string) => {
-      const next = pinnedId === id ? null : id;
-      setPinnedId(next);
-      // タイル表示から固定したときは、Google Meet と同じく
-      // スポットライトへ切り替えて対象を大きく見せる。
-      if (next && layout === "tile") {
-        setLayout("spotlight");
-      }
+      setPinnedId((current) => (current === id ? null : id));
     },
-    [pinnedId, layout],
+    [],
   );
 
   const enableAudio = useCallback(() => {
@@ -204,12 +231,12 @@ export function Room({ session }: { session: UsePeerTalk }) {
     setAudioBlocked(false);
   }, []);
 
-  const handlePlayBlocked = useCallback(() => {
-    setAudioBlocked(true);
-  }, []);
+  const handlePlayBlocked = useCallback(() => setAudioBlocked(true), []);
 
-  const tileCount =
-    remoteParticipants.length + 1 + (remoteParticipants.length === 0 ? 1 : 0);
+  const onNavigate = useCallback((route: Route) => navigate(route), []);
+  const recentReactions = session.reactions.filter(
+    (reaction) => now - reaction.sentAt < 3600,
+  );
 
   const renderTile = (
     participant: StageParticipant,
@@ -224,6 +251,8 @@ export function Room({ session }: { session: UsePeerTalk }) {
       micOn={participant.micOn}
       videoOn={participant.videoOn}
       sharing={participant.sharing}
+      hand={participant.hand}
+      speaking={speaking.has(participant.id)}
       isLocal={participant.isLocal}
       connectionState={participant.connectionState}
       onPlayBlocked={handlePlayBlocked}
@@ -235,80 +264,73 @@ export function Room({ session }: { session: UsePeerTalk }) {
   );
 
   return (
-    <div className="room">
-      <header className="room-header">
-        <div className="room-identity">
-          <div className="brand brand-small">
-            <span className="brand-mark">P</span>
-            <span className="brand-name">PeerTalk</span>
-          </div>
-          <span className="header-divider" aria-hidden="true" />
-          <div className="room-title">
-            <span className="room-title-label">会議室</span>
-            <span className="room-title-id">{session.roomId}</span>
-          </div>
+    <div className="meet-room">
+      <header className="meet-topbar room-topbar">
+        <div className="meet-brand">
+          <span className="meet-logo" aria-hidden="true">
+            <span className="meet-logo-cam" />
+          </span>
+          <span className="meet-brand-name">PeerTalk</span>
+        </div>
+
+        <div className="room-heading">
+          <span className="room-heading-title">ミーティング</span>
+          <span className="room-heading-id" title={`会議室 ID: ${session.roomId}`}>
+            {session.roomId}
+          </span>
           <button
             type="button"
-            className={`copy-invite${copied ? " is-copied" : ""}`}
+            className={`room-copy${copied ? " is-copied" : ""}`}
             onClick={() => void copyInvite()}
             title="招待リンクをコピー"
           >
-            {copied ? <CheckIcon size={16} /> : <CopyIcon size={16} />}
+            {copied ? <CheckIcon size={15} /> : <CopyIcon size={15} />}
             <span>{copied ? "コピーしました" : "招待リンク"}</span>
           </button>
         </div>
 
-        <div className="room-actions">
-          <button
-            type="button"
-            className="participant-count participant-count-button"
-            onClick={() => openPanel("people")}
-            title="参加者を表示"
-            aria-label="参加者を表示"
-          >
-            <UsersIcon size={17} />
-            {remoteParticipants.length + 1}
-          </button>
-          <span className="topology-chip" title="メディアはブラウザ間で直接送受信されます">
+        <div className="meet-topbar-actions">
+          <time className="room-clock" dateTime={clock.toISOString()}>
+            {clock.toLocaleTimeString("ja-JP", {
+              hour: "2-digit",
+              minute: "2-digit",
+            })}
+          </time>
+          <span className="topbar-chip" title="メディアはブラウザ間で直接送受信されます">
             P2P
           </span>
-          <button
-            type="button"
-            className="leave-button"
-            onClick={session.leave}
-          >
-            <LeaveIcon size={17} />
-            <span>退出</span>
-          </button>
         </div>
       </header>
 
       {audioBlocked && (
         <button type="button" className="audio-unlock" onClick={enableAudio}>
-          🔊 クリックして音声を有効にしてください
+          クリックして音声を有効にしてください
         </button>
       )}
 
       <div className={`room-body${panelOpen ? " panel-open" : ""}`}>
-        <main className={`stage stage-${effectiveLayout}`}>
-          {effectiveLayout === "tile" ? (
-            <div className="video-grid" data-count={Math.min(tileCount, 6)}>
+        <main className={`stage stage-${resolvedLayout}`}>
+          {resolvedLayout === "tile" ? (
+            <div
+              className="video-grid"
+              data-count={Math.min(participants.length, 6)}
+            >
               {participants.map((participant) => renderTile(participant))}
 
               {remoteParticipants.length === 0 && (
                 <div className="waiting-card">
                   <div className="waiting-icon">
-                    <UsersIcon size={30} />
+                    <UsersIcon size={26} />
                   </div>
                   <h2>参加者を待っています</h2>
                   <p>
                     招待リンクを共有すると、同じ会議室に参加できます。
                     <br />
-                    メディアはブラウザ間で直接接続されます。
+                    音声と映像はブラウザ間で直接接続されます。
                   </p>
                   <button
                     type="button"
-                    className="ghost-button"
+                    className="meet-outline-button"
                     onClick={() => void copyInvite()}
                   >
                     {copied ? <CheckIcon size={16} /> : <CopyIcon size={16} />}
@@ -318,15 +340,15 @@ export function Room({ session }: { session: UsePeerTalk }) {
               )}
             </div>
           ) : (
-            <div className={`focus-layout focus-${effectiveLayout}`}>
-              {featured && (
+            <div className={`focus-layout focus-${resolvedLayout}`}>
+              {focusCandidate && (
                 <div className="focus-main">
-                  {renderTile(featured, { featured: true })}
+                  {renderTile(focusCandidate, { featured: true })}
                 </div>
               )}
               {others.length > 0 && (
                 <div
-                  className={`filmstrip filmstrip-${effectiveLayout}`}
+                  className={`filmstrip filmstrip-${resolvedLayout}`}
                   aria-label="ほかの参加者"
                 >
                   {others.map((participant) =>
@@ -339,7 +361,7 @@ export function Room({ session }: { session: UsePeerTalk }) {
         </main>
 
         {panelOpen && (
-          <ChatPanel
+          <SidePanel
             tab={panelTab}
             onTabChange={changePanelTab}
             messages={session.messages}
@@ -348,28 +370,94 @@ export function Room({ session }: { session: UsePeerTalk }) {
             selfMicOn={session.micOn}
             selfCamOn={session.camOn}
             selfSharing={session.sharing}
+            selfHand={session.hand}
             peers={remotePeers}
             chatMaxLength={session.config.chatMaxLength}
             pinnedId={pinnedId}
+            layout={layout}
+            roomId={session.roomId}
+            inviteUrl={inviteUrl}
+            copied={copied}
             onTogglePin={togglePin}
+            onLayoutChange={setLayout}
             onSend={session.sendChat}
+            onCopyInvite={() => void copyInvite()}
+            onNavigate={onNavigate}
             onClose={() => setPanelOpen(false)}
           />
         )}
+      </div>
+
+      {recentReactions.length > 0 && (
+        <div className="reaction-stage" aria-live="polite" aria-label="リアクション">
+          {recentReactions.map((reaction) => (
+            <div className="reaction-bubble" key={reaction.key}>
+              <span className="reaction-emoji">{reaction.emoji}</span>
+              <span className="reaction-name">{reaction.fromName}</span>
+            </div>
+          ))}
+        </div>
+      )}
+
+      <div className="room-quick-actions" aria-label="会議パネル">
+        <button
+          type="button"
+          className={`quick-action${panelOpen && panelTab === "people" ? " is-active" : ""}`}
+          onClick={() =>
+            panelOpen && panelTab === "people"
+              ? setPanelOpen(false)
+              : openPanel("people")
+          }
+          title="参加者を表示"
+          aria-label="参加者を表示"
+        >
+          <UsersIcon size={20} />
+          <span className="quick-count">{remoteParticipants.length + 1}</span>
+        </button>
+        <button
+          type="button"
+          className={`quick-action${panelOpen && panelTab === "chat" ? " is-active" : ""}`}
+          onClick={() =>
+            panelOpen && panelTab === "chat"
+              ? setPanelOpen(false)
+              : openPanel("chat")
+          }
+          title="チャットを開く"
+          aria-label="チャットを開く"
+        >
+          <ChatIcon size={20} />
+          {unread > 0 && !(panelOpen && panelTab === "chat") && (
+            <span className="quick-badge">{unread}</span>
+          )}
+        </button>
+        <button
+          type="button"
+          className={`quick-action${panelOpen && panelTab === "details" ? " is-active" : ""}`}
+          onClick={() =>
+            panelOpen && panelTab === "details"
+              ? setPanelOpen(false)
+              : openPanel("details")
+          }
+          title="会議の詳細"
+          aria-label="会議の詳細"
+        >
+          <InfoIcon size={20} />
+        </button>
       </div>
 
       <ControlBar
         micOn={session.micOn}
         camOn={session.camOn}
         sharing={session.sharing}
+        hand={session.hand}
         chatOpen={panelOpen && panelTab === "chat"}
         unread={unread}
-        layout={layout}
         onToggleMic={session.toggleMic}
         onToggleCam={session.toggleCam}
         onToggleShare={() => void session.toggleShare()}
+        onToggleHand={session.toggleHand}
         onToggleChat={toggleChat}
-        onLayoutChange={setLayout}
+        onSendReaction={session.sendReaction}
         onLeave={session.leave}
       />
     </div>
