@@ -120,18 +120,11 @@ export function VideoTile({
         </button>
       )}
 
-      <div className="tile-badges">
-        {hand && (
-          <span className="tile-hand" title="挙手中">
-            <HandIcon size={compact ? 13 : 15} />
-          </span>
-        )}
-        {!micOn && (
-          <span className="tile-mic" title="ミュート中">
-            <MicOffIcon size={compact ? 13 : 15} />
-          </span>
-        )}
-      </div>
+      {hand && (
+        <span className="tile-hand" title="挙手中">
+          <HandIcon size={compact ? 13 : 15} />
+        </span>
+      )}
 
       {sharing && (
         <span className="tile-badge" title="画面共有中">
@@ -141,6 +134,11 @@ export function VideoTile({
       )}
 
       <div className="tile-footer">
+        {!micOn && (
+          <span className="tile-mic" title="ミュート中">
+            <MicOffIcon size={compact ? 12 : 14} />
+          </span>
+        )}
         <span className="tile-name" title={name}>
           {name}
           {isLocal && <span className="tile-you">(あなた)</span>}
