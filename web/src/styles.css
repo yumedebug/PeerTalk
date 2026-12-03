@@ -24,6 +24,10 @@
   --radius-md: 12px;
   --radius-sm: 8px;
   --shadow: 0 24px 60px rgba(0, 0, 0, 0.5);
+  --glass: rgba(41, 42, 45, 0.66);
+  --glass-strong: rgba(32, 33, 36, 0.8);
+  --glass-border: rgba(255, 255, 255, 0.08);
+  --glass-blur: 22px;
   --font: "Google Sans", "Roboto", "Noto Sans JP", "Hiragino Kaku Gothic ProN",
     "Hiragino Sans", system-ui, -apple-system, "Segoe UI", sans-serif;
 }
@@ -97,7 +101,10 @@ a {
   gap: 18px;
   min-height: 64px;
   padding: 0 20px;
-  background: var(--bg);
+  background: var(--glass-strong);
+  border-bottom: 1px solid var(--glass-border);
+  -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(140%);
+  backdrop-filter: blur(var(--glass-blur)) saturate(140%);
   color: var(--text);
   z-index: 20;
 }
@@ -371,7 +378,10 @@ a {
   justify-self: center;
   padding: 28px;
   border-radius: var(--radius-lg);
-  background: var(--surface);
+  border: 1px solid var(--glass-border);
+  background: rgba(41, 42, 45, 0.66);
+  -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(140%);
+  backdrop-filter: blur(var(--glass-blur)) saturate(140%);
   box-shadow: var(--shadow);
 }
 
@@ -463,15 +473,15 @@ a {
   padding: 12px 20px;
   border-radius: 999px;
   border: 0;
-  background: var(--blue);
-  color: #202124;
+  background: #1a73e8;
+  color: #fff;
   font-size: 14px;
   font-weight: 500;
   transition: background 0.15s ease, transform 0.15s ease;
 }
 
 .meet-join-button:hover:not(:disabled) {
-  background: #a6c8ff;
+  background: #1b66c9;
 }
 
 .meet-join-button:active:not(:disabled) {
@@ -539,8 +549,8 @@ a {
   width: 15px;
   height: 15px;
   border-radius: 50%;
-  border: 2px solid rgba(32, 33, 36, 0.3);
-  border-top-color: #202124;
+  border: 2px solid rgba(255, 255, 255, 0.35);
+  border-top-color: #fff;
   animation: spin 0.7s linear infinite;
 }
 
@@ -559,7 +569,18 @@ a {
   flex-direction: column;
   height: 100dvh;
   overflow: hidden;
-  background: var(--bg);
+  background:
+    radial-gradient(
+      1200px 620px at 50% -12%,
+      rgba(90, 120, 190, 0.16),
+      transparent 66%
+    ),
+    radial-gradient(
+      900px 520px at 92% 108%,
+      rgba(60, 140, 110, 0.1),
+      transparent 60%
+    ),
+    var(--bg);
 }
 
 .room-topbar {
@@ -640,6 +661,7 @@ a {
 }
 
 .room-body {
+  position: relative;
   display: flex;
   flex: 1;
   min-height: 0;
@@ -647,40 +669,92 @@ a {
 }
 
 .stage {
+  /* タイルを「幅と高さの両方に収まる 16:9」で最大化するため、
+     コンテナクエリの基準サイズを stage に持たせる。 */
+  container-type: size;
   display: flex;
   flex: 1;
   min-width: 0;
   min-height: 0;
-  padding: 12px;
+  padding: 10px;
   transition: padding 0.2s ease;
 }
 
 .video-grid {
   display: grid;
   flex: 1;
-  gap: 12px;
+  gap: 10px;
+  min-width: 0;
+  min-height: 0;
   align-content: center;
   justify-content: center;
-  min-height: 0;
+  grid-auto-rows: minmax(0, 1fr);
   grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-rows: minmax(0, 1fr);
 }
 
-.video-grid[data-count="1"] {
-  grid-template-columns: minmax(0, min(100%, 1040px));
-}
-
-.video-grid[data-count="2"] {
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-}
-
-.video-grid[data-count="3"],
-.video-grid[data-count="4"] {
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-}
-
+/* 5 人以上は 3 列 x 2 行。 */
 .video-grid[data-count="5"],
 .video-grid[data-count="6"] {
   grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-rows: repeat(2, minmax(0, 1fr));
+}
+
+/* 1 人は中央に大きく 1 枚。 */
+.video-grid[data-count="1"] {
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
+}
+
+/* 3 人以上は 2 列 x 2 行。 */
+.video-grid[data-count="3"],
+.video-grid[data-count="4"] {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-rows: repeat(2, minmax(0, 1fr));
+}
+
+/*
+ * タイルの大きさは「セル幅」と「セル高さから逆算した 16:9 幅」の小さい方。
+ * これにより、参加者が増えてもタイルが縦にはみ出してコントロールバーに
+ * 重なることがない (旧: aspect-ratio だけで高さが決まりはみ出していた)。
+ */
+.video-grid[data-count="1"] > .tile {
+  width: min(100cqw, calc(100cqh * 16 / 9), 1080px);
+  height: auto;
+  aspect-ratio: 16 / 9;
+  justify-self: center;
+  align-self: center;
+}
+
+.video-grid[data-count="2"] > .tile {
+  width: min(calc((100cqw - 10px) / 2), calc(100cqh * 16 / 9));
+  height: auto;
+  aspect-ratio: 16 / 9;
+  justify-self: center;
+  align-self: center;
+}
+
+.video-grid[data-count="3"] > .tile,
+.video-grid[data-count="4"] > .tile {
+  width: min(calc((100cqw - 10px) / 2), calc((100cqh - 10px) / 2 * 16 / 9));
+  height: auto;
+  aspect-ratio: 16 / 9;
+  justify-self: center;
+  align-self: center;
+}
+
+.video-grid[data-count="5"] > .tile,
+.video-grid[data-count="6"] > .tile {
+  width: min(calc((100cqw - 20px) / 3), calc((100cqh - 10px) / 2 * 16 / 9));
+  height: auto;
+  aspect-ratio: 16 / 9;
+  justify-self: center;
+  align-self: center;
+}
+
+/* 3 人目は下段の中央に大きく 1 枚 (Google Meet と同じ配置)。 */
+.video-grid[data-count="3"] > .tile:nth-child(3) {
+  grid-column: 1 / -1;
 }
 
 .tile {
@@ -689,22 +763,26 @@ a {
   min-width: 0;
   min-height: 0;
   overflow: hidden;
-  border-radius: 14px;
-  background: var(--surface-3);
-  box-shadow: 0 1px 0 rgba(255, 255, 255, 0.03);
+  border-radius: 12px;
+  background: #3c4043;
+  box-shadow:
+    inset 0 0 0 1px rgba(255, 255, 255, 0.05),
+    0 1px 0 rgba(0, 0, 0, 0.2);
   transition: box-shadow 0.15s ease;
 }
 
 .tile.is-speaking {
   box-shadow:
-    0 0 0 3px var(--blue),
-    0 10px 26px rgba(0, 0, 0, 0.35);
+    inset 0 0 0 2px var(--blue),
+    0 0 0 2px var(--blue),
+    0 12px 30px rgba(0, 0, 0, 0.4);
 }
 
 .tile.is-pinned {
   box-shadow:
-    0 0 0 3px var(--blue),
-    0 10px 26px rgba(0, 0, 0, 0.35);
+    inset 0 0 0 2px var(--blue),
+    0 0 0 2px var(--blue),
+    0 12px 30px rgba(0, 0, 0, 0.4);
 }
 
 .tile-sharing {
@@ -943,42 +1021,85 @@ a {
   display: none;
 }
 
-.waiting-card {
-  display: flex;
-  flex-direction: column;
+.waiting-banner {
+  position: relative;
+  display: inline-flex;
+  align-self: center;
   align-items: center;
-  justify-content: center;
-  gap: 8px;
-  aspect-ratio: 16 / 9;
-  padding: 24px;
-  text-align: center;
-  border-radius: 14px;
-  border: 1px dashed var(--border);
-  background: rgba(41, 42, 45, 0.45);
+  gap: 12px;
+  max-width: min(94vw, 620px);
+  margin: 10px auto 0;
+  padding: 9px 12px 9px 12px;
+  border-radius: 999px;
+  border: 1px solid var(--glass-border);
+  background: rgba(41, 42, 45, 0.66);
+  -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(150%);
+  backdrop-filter: blur(var(--glass-blur)) saturate(150%);
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.4);
+  z-index: 35;
+  animation: banner-in 0.25s ease-out;
 }
 
-.waiting-icon {
+@keyframes banner-in {
+  from {
+    opacity: 0;
+    transform: translateY(-8px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.waiting-banner-icon {
   display: grid;
   place-items: center;
-  width: 52px;
-  height: 52px;
+  flex: none;
+  width: 32px;
+  height: 32px;
   border-radius: 50%;
   background: var(--blue-soft);
   color: var(--blue);
 }
 
-.waiting-card h2 {
-  margin: 4px 0 0;
-  font-size: 1rem;
+.waiting-banner-text {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+  line-height: 1.35;
+}
+
+.waiting-banner-text strong {
+  color: var(--text-strong);
+  font-size: 12.5px;
   font-weight: 500;
 }
 
-.waiting-card p {
-  margin: 0;
-  max-width: 330px;
+.waiting-banner-text span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   color: var(--muted);
+  font-size: 11px;
+}
+
+.waiting-banner-button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+  padding: 7px 13px;
+  border-radius: 999px;
+  border: 0;
+  background: var(--blue);
+  color: #202124;
   font-size: 12px;
-  line-height: 1.6;
+  font-weight: 500;
+}
+
+.waiting-banner-button:hover {
+  background: #a6c8ff;
 }
 
 .meet-outline-button {
@@ -1071,8 +1192,10 @@ a {
   width: 360px;
   min-width: 360px;
   min-height: 0;
-  border-left: 1px solid var(--border);
-  background: var(--surface);
+  border-left: 1px solid var(--glass-border);
+  background: rgba(38, 39, 43, 0.82);
+  -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(150%);
+  backdrop-filter: blur(var(--glass-blur)) saturate(150%);
   animation: panel-in 0.18s ease-out;
 }
 
@@ -1546,7 +1669,10 @@ a {
   gap: 6px;
   padding: 5px 10px 5px 7px;
   border-radius: 999px;
-  background: rgba(41, 42, 45, 0.94);
+  border: 1px solid var(--glass-border);
+  background: rgba(41, 42, 45, 0.72);
+  -webkit-backdrop-filter: blur(16px) saturate(150%);
+  backdrop-filter: blur(16px) saturate(150%);
   box-shadow: 0 8px 22px rgba(0, 0, 0, 0.4);
   animation: reaction-rise 0.35s ease-out both;
 }
@@ -1582,12 +1708,19 @@ a {
 
 .room-quick-actions {
   position: fixed;
-  right: 16px;
-  bottom: 92px;
+  right: 18px;
+  bottom: 20px;
   display: flex;
   align-items: center;
-  gap: 8px;
-  z-index: 25;
+  gap: 6px;
+  padding: 5px;
+  border-radius: 999px;
+  border: 1px solid var(--glass-border);
+  background: rgba(45, 46, 50, 0.6);
+  -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(150%);
+  backdrop-filter: blur(var(--glass-blur)) saturate(150%);
+  box-shadow: 0 8px 26px rgba(0, 0, 0, 0.38);
+  z-index: 45;
 }
 
 .quick-action {
@@ -1598,13 +1731,13 @@ a {
   height: 40px;
   border-radius: 50%;
   border: 0;
-  background: var(--surface-3);
+  background: transparent;
   color: var(--text);
-  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.25);
+  transition: background 0.15s ease, color 0.15s ease;
 }
 
 .quick-action:hover {
-  background: var(--surface-hover);
+  background: rgba(255, 255, 255, 0.1);
 }
 
 .quick-action.is-active {
@@ -1649,10 +1782,18 @@ a {
 /* ------------------------------------------------------------------ */
 
 .meet-controls-wrap {
+  position: relative;
   flex: none;
-  padding: 6px 16px 14px;
-  background: var(--bg);
-  z-index: 30;
+  padding: 8px 220px 16px;
+  background: linear-gradient(
+    180deg,
+    rgba(32, 33, 36, 0) 0%,
+    rgba(28, 29, 32, 0.72) 38%,
+    rgba(28, 29, 32, 0.9) 100%
+  );
+  -webkit-backdrop-filter: blur(14px);
+  backdrop-filter: blur(14px);
+  z-index: 40;
 }
 
 .meet-controls {
@@ -1660,7 +1801,16 @@ a {
   display: flex;
   align-items: flex-start;
   justify-content: center;
-  gap: 6px;
+  gap: 4px;
+  width: max-content;
+  margin: 0 auto;
+  padding: 7px 12px 5px;
+  border-radius: 22px;
+  border: 1px solid var(--glass-border);
+  background: rgba(45, 46, 50, 0.62);
+  -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(150%);
+  backdrop-filter: blur(var(--glass-blur)) saturate(150%);
+  box-shadow: 0 12px 34px rgba(0, 0, 0, 0.36);
 }
 
 .meet-control {
@@ -1668,8 +1818,8 @@ a {
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 4px;
-  width: 58px;
+  gap: 3px;
+  width: 66px;
   padding: 2px 0;
   border: 0;
   background: transparent;
@@ -1683,32 +1833,32 @@ a {
   width: 42px;
   height: 42px;
   border-radius: 50%;
-  background: var(--surface-3);
+  background: rgba(255, 255, 255, 0.09);
   color: var(--text-strong);
   transition: background 0.15s ease, color 0.15s ease;
 }
 
 .meet-control:hover .meet-control-icon {
-  background: var(--surface-hover);
+  background: rgba(255, 255, 255, 0.16);
 }
 
 .meet-control-label {
-  max-width: 64px;
+  max-width: 72px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
   color: var(--text);
-  font-size: 11px;
+  font-size: 10.5px;
   font-weight: 400;
 }
 
 .meet-control.is-off .meet-control-icon {
-  background: var(--red-deep);
+  background: #ea4335;
   color: #fff;
 }
 
 .meet-control.is-off:hover .meet-control-icon {
-  background: #c5221f;
+  background: #f05b4f;
 }
 
 .meet-control.is-active .meet-control-icon {
@@ -2015,6 +2165,10 @@ a {
   .room-copy {
     padding: 7px;
   }
+
+  .meet-controls-wrap {
+    padding: 8px 150px 14px;
+  }
 }
 
 @media (max-width: 900px) {
@@ -2022,6 +2176,18 @@ a {
     grid-template-columns: minmax(0, 1fr);
     gap: 26px;
     max-width: 640px;
+  }
+
+  .meet-control {
+    width: 52px;
+  }
+
+  .meet-control-label {
+    display: none;
+  }
+
+  .meet-controls {
+    padding: 7px 10px 5px;
   }
 
   .lobby-stage {
@@ -2102,6 +2268,8 @@ a {
 
   .video-grid {
     grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: none;
+    grid-auto-rows: auto;
     gap: 8px;
     align-content: start;
     overflow-y: auto;
@@ -2114,6 +2282,22 @@ a {
   .video-grid[data-count="5"],
   .video-grid[data-count="6"] {
     grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: none;
+  }
+
+  .video-grid[data-count="1"] > .tile,
+  .video-grid[data-count="2"] > .tile,
+  .video-grid[data-count="3"] > .tile,
+  .video-grid[data-count="4"] > .tile,
+  .video-grid[data-count="5"] > .tile,
+  .video-grid[data-count="6"] > .tile {
+    width: 100%;
+    height: auto;
+    aspect-ratio: 16 / 9;
+  }
+
+  .video-grid[data-count="3"] > .tile:nth-child(3) {
+    grid-column: auto;
   }
 
   .video-grid[data-count="1"],
@@ -2135,12 +2319,17 @@ a {
   }
 
   .meet-controls {
-    gap: 1px;
+    width: 100%;
+    gap: 0;
+    padding: 6px;
+    border-radius: 18px;
     justify-content: space-between;
   }
 
   .meet-control {
-    width: 46px;
+    flex: 1;
+    width: auto;
+    min-width: 0;
   }
 
   .meet-control-icon {
@@ -2153,6 +2342,7 @@ a {
   }
 
   .meet-leave {
+    flex: none;
     height: 38px;
     margin-left: 4px;
     padding: 0 13px;
@@ -2163,14 +2353,25 @@ a {
   }
 
   .room-quick-actions {
-    right: 10px;
-    bottom: 82px;
-    gap: 6px;
+    right: 8px;
+    bottom: 74px;
+    gap: 4px;
+    padding: 4px;
   }
 
   .quick-action {
-    width: 36px;
-    height: 36px;
+    width: 34px;
+    height: 34px;
+  }
+
+  .waiting-banner {
+    max-width: calc(100vw - 16px);
+    padding: 7px 8px;
+    gap: 8px;
+  }
+
+  .waiting-banner-text span {
+    display: none;
   }
 
   .reaction-stage {

@@ -308,6 +308,26 @@ export function Room({ session }: { session: UsePeerTalk }) {
         </button>
       )}
 
+      {resolvedLayout === "tile" && remoteParticipants.length === 0 && (
+        <div className="waiting-banner" role="status">
+          <span className="waiting-banner-icon">
+            <UsersIcon size={17} />
+          </span>
+          <span className="waiting-banner-text">
+            <strong>参加者を待っています</strong>
+            <span>招待リンクを共有すると同じ会議室に参加できます</span>
+          </span>
+          <button
+            type="button"
+            className="waiting-banner-button"
+            onClick={() => void copyInvite()}
+          >
+            {copied ? <CheckIcon size={15} /> : <CopyIcon size={15} />}
+            {copied ? "コピーしました" : "招待リンク"}
+          </button>
+        </div>
+      )}
+
       <div className={`room-body${panelOpen ? " panel-open" : ""}`}>
         <main className={`stage stage-${resolvedLayout}`}>
           {resolvedLayout === "tile" ? (
@@ -316,28 +336,6 @@ export function Room({ session }: { session: UsePeerTalk }) {
               data-count={Math.min(participants.length, 6)}
             >
               {participants.map((participant) => renderTile(participant))}
-
-              {remoteParticipants.length === 0 && (
-                <div className="waiting-card">
-                  <div className="waiting-icon">
-                    <UsersIcon size={26} />
-                  </div>
-                  <h2>参加者を待っています</h2>
-                  <p>
-                    招待リンクを共有すると、同じ会議室に参加できます。
-                    <br />
-                    音声と映像はブラウザ間で直接接続されます。
-                  </p>
-                  <button
-                    type="button"
-                    className="meet-outline-button"
-                    onClick={() => void copyInvite()}
-                  >
-                    {copied ? <CheckIcon size={16} /> : <CopyIcon size={16} />}
-                    {copied ? "コピーしました" : "招待リンクをコピー"}
-                  </button>
-                </div>
-              )}
             </div>
           ) : (
             <div className={`focus-layout focus-${resolvedLayout}`}>
